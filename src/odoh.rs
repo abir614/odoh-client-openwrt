@@ -6,7 +6,6 @@ use odoh_rs::{
     compose, decrypt_response, encrypt_query, parse, ObliviousDoHConfigContents,
     ObliviousDoHConfigs, ObliviousDoHMessage, ObliviousDoHMessagePlaintext,
 };
-use rand::rngs::OsRng;
 use tokio::sync::RwLock;
 
 use crate::config::{Config, Upstream};
@@ -219,7 +218,8 @@ impl UpstreamClient {
         config_contents: &ObliviousDoHConfigContents,
     ) -> Result<Vec<u8>, QueryError> {
         let query_plaintext = ObliviousDoHMessagePlaintext::new(dns_query, self.padding);
-        let (query_enc, cli_secret) = encrypt_query(&query_plaintext, config_contents, &mut OsRng)
+        let mut rng = rand::rng();
+        let (query_enc, cli_secret) = encrypt_query(&query_plaintext, config_contents, &mut rng)
             .map_err(|e| QueryError::Fatal(format!("ODoH encrypt_query failed: {e}")))?;
 
         let query_bytes = compose(&query_enc)

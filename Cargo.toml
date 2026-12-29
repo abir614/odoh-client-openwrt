@@ -14,19 +14,19 @@ tls-ring = ["rustls/ring", "tokio-rustls/ring"]
 
 [dependencies]
 # Async runtime (minimal features, single-threaded current_thread flavor for low RAM on routers)
-tokio = { version = "1", features = ["rt", "net", "time", "signal", "sync", "io-util", "macros"] }
+tokio = { version = "1.55", features = ["rt", "net", "time", "signal", "sync", "io-util", "macros"] }
 
 # TLS (pure Rust by default via rustls-rustcrypto, optional ring backend)
-rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
-rustls-rustcrypto = { version = "0.0.2-alpha", optional = true }
-tokio-rustls = { version = "0.26", default-features = false, features = ["tls12"] }
-webpki-roots = "0.26"
+rustls = { version = "0.23.49", default-features = false, features = ["std", "tls12"] }
+rustls-rustcrypto = { version = "0.1.0-pre.0", optional = true }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["tls12"] }
+webpki-roots = "1.0"
 
-# ODoH protocol (RFC 9230) built on pure-Rust hpke
-odoh-rs = "1.0"
+# ODoH protocol (RFC 9230) built on pure-Rust hpke 0.14 (matches RustCrypto versions in rustls-rustcrypto 0.1.0-pre.0)
+odoh-rs = "1.0.5"
 
-# OS CSPRNG (pure Rust getrandom syscall on Linux/musl)
-rand = "0.8"
+# CSPRNG (rand_core 0.10, matches hpke 0.14)
+rand = "0.10"
 
 [profile.release]
 opt-level = "z"
