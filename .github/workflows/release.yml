@@ -108,6 +108,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Sync version into Cargo.toml
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          VER="${VERSION#v}"
+          sed -i "0,/^version = \".*\"/s//version = \"${VER}\"/" Cargo.toml
+          sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=${VER}/" openwrt/Makefile
+          grep '^version = ' Cargo.toml | head -n1
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
