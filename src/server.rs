@@ -155,9 +155,9 @@ fn build_servfail(query: &[u8]) -> Option<Vec<u8>> {
     let qdcount = u16::from_be_bytes([query[4], query[5]]) as usize;
     let q_end = find_questions_end(query, qdcount).unwrap_or(DNS_HEADER_LEN);
     let actual_qdcount = if q_end > DNS_HEADER_LEN {
-        query[4..6].to_vec()
+        [query[4], query[5]]
     } else {
-        vec![0, 0]
+        [0, 0]
     };
 
     let mut resp = Vec::with_capacity(q_end);

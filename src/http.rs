@@ -95,11 +95,16 @@ impl HttpsClient {
             format!("{}:{}", self.host, self.port)
         };
 
+        let conn_hdr = if self.max_idle == 0 {
+            "close"
+        } else {
+            "keep-alive"
+        };
         let mut head = format!(
             "{method} {path} HTTP/1.1\r\n\
              Host: {host_header}\r\n\
              Accept: {accept}\r\n\
-             Connection: keep-alive\r\n"
+             Connection: {conn_hdr}\r\n"
         );
         if let Some(ct) = content_type {
             head.push_str(&format!("Content-Type: {ct}\r\n"));
@@ -328,6 +333,12 @@ async fn read_chunked_body(
             if let Some(pos) = find_crlf(pending) {
                 break pos;
             }
+            if pending.len() >= MAX_HEADER_BYTES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "chunk size line too large",
+                ));
+            }
             let n = stream.read(&mut tmp).await?;
             if n == 0 {
                 return Err(io::Error::new(
@@ -393,9 +404,15 @@ fn find_crlf(buf: &[u8]) -> Option<usize> {
 
 fn parse_status_code(status_line: &str) -> io::Result<u16> {
     let mut parts = status_line.split_whitespace();
-    let _version = parts.next().ok_or_else(|| {
+    let version = parts.next().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidData, "missing HTTP version in status line")
     })?;
+    if !version.starts_with("HTTP/") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid HTTP version in status line",
+        ));
+    }
     let code_str = parts.next().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidData, "missing HTTP status code")
     })?;

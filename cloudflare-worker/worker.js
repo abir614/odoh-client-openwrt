@@ -403,7 +403,12 @@ const hexToBytes = h => {
   return out;
 };
 const bytesToHex = b => Array.from(b, v => v.toString(16).padStart(2, "0")).join("");
-const bytesEq = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+const bytesEq = (a, b) => {
+  let diff = a.length ^ b.length;
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
+};
 
 async function hmacSha256(keyBytes, data) {
   const key = await crypto.subtle.importKey("raw", keyBytes.length ? keyBytes : new Uint8Array(32), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
