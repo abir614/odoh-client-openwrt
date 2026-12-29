@@ -35,8 +35,8 @@ define Build/Compile
 endef
 
 define Package/odoh-client/install
-	$(INSTALL_DIR) $(1)/usr/bin
-	$(INSTALL_BIN) ./files/odoh-client $(1)/usr/bin/odoh-client
+	$(INSTALL_DIR) $(1)/usr/sbin
+	$(INSTALL_BIN) ./files/odoh-client $(1)/usr/sbin/odoh-client
 	$(INSTALL_DIR) $(1)/etc/init.d
 	$(INSTALL_BIN) ./odoh-client.init $(1)/etc/init.d/odoh-client
 	$(INSTALL_DIR) $(1)/etc/config

@@ -70,14 +70,14 @@ Legacy single-upstream flags (`--proxy` + `--target-host`) are still supported. 
 
 1. Copy the compiled binary and OpenWrt files to your router:
    ```sh
-   scp target/<triple>/release/odoh-client root@192.168.1.1:/usr/bin/odoh-client
+   scp target/<triple>/release/odoh-client root@192.168.1.1:/usr/sbin/odoh-client
    scp openwrt/odoh-client.init root@192.168.1.1:/etc/init.d/odoh-client
    scp openwrt/odoh-client.config root@192.168.1.1:/etc/config/odoh-client
    ```
 2. Edit `/etc/config/odoh-client` and set your **ODoH proxy** URL (for real privacy, use a proxy operated by a different entity than your target resolver).
 3. Enable and start the service:
    ```sh
-   chmod +x /usr/bin/odoh-client /etc/init.d/odoh-client
+   chmod +x /usr/sbin/odoh-client /etc/init.d/odoh-client
    /etc/init.d/odoh-client enable
    /etc/init.d/odoh-client start
    ```

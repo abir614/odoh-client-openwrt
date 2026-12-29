@@ -5,6 +5,8 @@ use std::time::Duration;
 use tokio::net::UdpSocket;
 use tokio::time::timeout;
 
+const BOOTSTRAP_QUERY_TIMEOUT: Duration = Duration::from_millis(1500);
+
 /// Resolves `host` to an `IpAddr` using (in order):
 /// 1. Static override (`override_ip`)
 /// 2. IP literal parse
@@ -25,14 +27,28 @@ pub async fn resolve_host(
     }
 
     if !bootstrap.is_empty() {
+        let per_query_timeout = req_timeout.min(BOOTSTRAP_QUERY_TIMEOUT);
         let mut last_err = None;
         for &server in bootstrap {
             // Prefer IPv4 A record, fall back to AAAA.
             for qtype in [1u16, 28u16] {
-                match query_udp_dns(server, host, qtype, req_timeout).await {
+                match query_udp_dns(server, host, qtype, per_query_timeout).await {
                     Ok(Some(ip)) => return Ok(SocketAddr::new(ip, port)),
                     Ok(None) => continue,
-                    Err(e) => last_err = Some(e),
+                    Err(e) => {
+                        let skip_aaaa = matches!(
+                            e.kind(),
+                            io::ErrorKind::TimedOut
+                                | io::ErrorKind::NetworkUnreachable
+                                | io::ErrorKind::HostUnreachable
+                                | io::ErrorKind::ConnectionRefused
+                        );
+                        last_err = Some(e);
+                        // Don't double-wait on AAAA if this server is unreachable or timed out.
+                        if skip_aaaa {
+                            break;
+                        }
+                    }
                 }
             }
         }
