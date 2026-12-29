@@ -14,7 +14,7 @@ use crate::tls::server_name;
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 128 * 1024;
-const MAX_IDLE_CONNS: usize = 4;
+const MAX_IDLE_CONNS: usize = 2;
 
 pub struct HttpResponse {
     pub status: u16,
@@ -29,6 +29,7 @@ pub struct HttpsClient {
     bootstrap: Vec<SocketAddr>,
     req_timeout: Duration,
     connector: TlsConnector,
+    max_idle: usize,
     idle: Mutex<Vec<TlsStream<TcpStream>>>,
 }
 
@@ -48,8 +49,14 @@ impl HttpsClient {
             bootstrap,
             req_timeout,
             connector,
-            idle: Mutex::new(Vec::with_capacity(MAX_IDLE_CONNS)),
+            max_idle: MAX_IDLE_CONNS,
+            idle: Mutex::new(Vec::new()),
         }
+    }
+
+    pub fn with_max_idle(mut self, max_idle: usize) -> Self {
+        self.max_idle = max_idle;
+        self
     }
 
     pub async fn get(&self, path: &str, accept: &str) -> io::Result<HttpResponse> {
@@ -155,8 +162,11 @@ impl HttpsClient {
     }
 
     async fn return_conn(&self, stream: TlsStream<TcpStream>) {
+        if self.max_idle == 0 {
+            return;
+        }
         let mut pool = self.idle.lock().await;
-        if pool.len() < MAX_IDLE_CONNS {
+        if pool.len() < self.max_idle {
             pool.push(stream);
         }
     }

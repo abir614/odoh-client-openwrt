@@ -165,6 +165,7 @@ impl UpstreamClient {
             connector.clone(),
         );
 
+        // Target config fetches only run once per `config_refresh` (default 1h), so don't hold idle TLS buffers.
         let target_client = HttpsClient::new(
             u.target_host.clone(),
             u.target_port,
@@ -172,7 +173,8 @@ impl UpstreamClient {
             cfg.bootstrap.clone(),
             cfg.timeout,
             connector,
-        );
+        )
+        .with_max_idle(0);
 
         let proxy_query_path = format!(
             "{}?targethost={}&targetpath={}",
