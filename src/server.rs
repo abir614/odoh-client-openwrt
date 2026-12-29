@@ -1,16 +1,19 @@
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::Semaphore;
+use tokio::time::timeout;
 
 use crate::odoh::OdohClient;
 
 const MAX_UDP_QUERY: usize = 4096;
 const MAX_TCP_QUERY: usize = 65535;
 const DNS_HEADER_LEN: usize = 12;
+const TCP_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Runs the local UDP DNS listener until the task is aborted or an unrecoverable error occurs.
 pub async fn run_udp_server(
@@ -101,10 +104,11 @@ pub async fn run_tcp_server(
 async fn handle_tcp_conn(mut stream: TcpStream, client: Arc<OdohClient>) -> io::Result<()> {
     loop {
         let mut len_buf = [0u8; 2];
-        match stream.read_exact(&mut len_buf).await {
-            Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
-            Err(e) => return Err(e),
+        match timeout(TCP_IDLE_TIMEOUT, stream.read_exact(&mut len_buf)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+            Ok(Err(e)) => return Err(e),
+            Err(_) => return Ok(()), // close idle TCP connection and release permit
         }
 
         let msg_len = u16::from_be_bytes(len_buf) as usize;
@@ -116,7 +120,9 @@ async fn handle_tcp_conn(mut stream: TcpStream, client: Arc<OdohClient>) -> io::
         }
 
         let mut query = vec![0u8; msg_len];
-        stream.read_exact(&mut query).await?;
+        timeout(TCP_IDLE_TIMEOUT, stream.read_exact(&mut query))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "TCP DNS read timeout"))??;
 
         let resp = match client.resolve(&query).await {
             Ok(r) => r,

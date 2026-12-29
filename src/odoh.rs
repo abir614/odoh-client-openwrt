@@ -218,9 +218,9 @@ impl UpstreamClient {
         config_contents: &ObliviousDoHConfigContents,
     ) -> Result<Vec<u8>, QueryError> {
         let query_plaintext = ObliviousDoHMessagePlaintext::new(dns_query, self.padding);
-        let mut rng = rand::rng();
-        let (query_enc, cli_secret) = encrypt_query(&query_plaintext, config_contents, &mut rng)
-            .map_err(|e| QueryError::Fatal(format!("ODoH encrypt_query failed: {e}")))?;
+        let (query_enc, cli_secret) =
+            encrypt_query(&query_plaintext, config_contents, &mut rand::rng())
+                .map_err(|e| QueryError::Fatal(format!("ODoH encrypt_query failed: {e}")))?;
 
         let query_bytes = compose(&query_enc)
             .map_err(|e| QueryError::Fatal(format!("ODoH compose query failed: {e}")))?;
