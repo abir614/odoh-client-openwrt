@@ -11,10 +11,13 @@ A lightweight, **pure-Rust** [Oblivious DNS over HTTPS (ODoH / RFC 9230)](https:
   - Optional `--no-default-features --features tls-ring` for production TLS where `ring` builds cleanly
 - **Minimal OpenWrt footprint**:
   - Single-threaded Tokio runtime (`current_thread`) for low RAM usage
-  - Custom lightweight HTTP/1.1 keep-alive client (no heavy `reqwest`/`hyper` dependency tree)
-  - Release profile tuned for flash size (`opt-level = "z"`, LTO, `panic = "abort"`, stripped)
-- **Built-in bootstrap DNS resolver**:
-  - Resolves proxy and target hostnames directly over UDP (`--bootstrap`) or via static IP overrides (`--proxy-ip`, `--target-ip`), avoiding circular DNS dependencies when `dnsmasq` forwards all queries to `odoh-client`.
+  - Custom lightweight HTTP/1.1 keep-alive client (`MAX_IDLE_CONNS = 4` per proxy, `0` for hourly config fetches, no heavy `reqwest`/`hyper` dependency tree)
+  - Release profile tuned for pure-Rust crypto speed (`opt-level = 3`, LTO, `codegen-units = 1`, `panic = "abort"`, stripped)
+- **Built-in bootstrap DNS resolver with 5-min cache**:
+  - Resolves proxy and target hostnames directly over UDP (`--bootstrap`) or via static IP overrides (`--proxy-ip`, `--target-ip`), avoiding circular DNS dependencies and extra plain-DNS lookups on reconnects.
+- **End-to-end privacy**:
+  - 128-byte block-aligned ODoH query padding by default (`--padding`, `0` to disable) hides domain-length hints from relays.
+  - Optional Cloudflare Worker target ([cloudflare-worker/worker.js](cloudflare-worker/worker.js)) supports both DoH and RFC 9230 ODoH with 128-byte block-aligned response padding and ECS stripping.
 - **Automatic `ObliviousDoHConfigs` management**:
   - Fetches `/.well-known/odohconfigs` on startup and refreshes periodically (or on HTTP 401 / decryption failure).
   - Supports `--odoh-config-hex` for static target configs.
@@ -53,12 +56,13 @@ You can pass `--upstream` (`-u`) as many times as you like for **round-robin loa
 ```sh
 odoh-client \
   --listen 127.0.0.1:5650 \
-  --upstream https://odoh-relay.edgecompute.app/dns-query,odoh.cloudflare-dns.com \
   --upstream https://odoh-relay.numa.rs/relay,odoh.cloudflare-dns.com \
-  --upstream https://odoh-relay.edgecompute.app/dns-query,your-worker.your-subdomain.workers.dev/dns-query \
-  --bootstrap 1.1.1.1:53,9.9.9.9:53 \
+  --upstream https://odoh-relay.edgecompute.app/dns-query,odoh.cloudflare-dns.com \
+  --bootstrap 1.1.1.1:53,9.9.9.10:53 \
   --verbose
 ```
+
+For custom Worker targets (e.g. [cloudflare-worker/worker.js](cloudflare-worker/worker.js)), use relays that allow custom target hostnames such as `https://odoh-relay.numa.rs/relay` (documented no per-request logs) or `https://odoh-relay.sh2o.link/proxy`. (`odoh-relay.edgecompute.app` only allows hardcoded public ODoH targets.)
 
 Legacy single-upstream flags (`--proxy` + `--target-host`) are still supported. Run `odoh-client --help` for all options.
 
@@ -96,6 +100,7 @@ Legacy single-upstream flags (`--proxy` + `--target-host`) are still supported. 
 - [src/config.rs](src/config.rs) — zero-dependency CLI flag and URL parser
 - [src/bootstrap.rs](src/bootstrap.rs) — pure-Rust UDP DNS A/AAAA bootstrap resolver
 - [src/tls.rs](src/tls.rs) — `rustls` connector (`tls-rustcrypto` default, optional `tls-ring`, `webpki-roots`)
-- [src/http.rs](src/http.rs) — lightweight HTTP/1.1 keep-alive client with chunked decoding
-- [src/odoh.rs](src/odoh.rs) — RFC 9230 ODoH config caching/refresh, query encryption, response decryption
-- [src/server.rs](src/server.rs) — local UDP & TCP DNS listeners with concurrency limiting and `SERVFAIL` fallback
+- [src/http.rs](src/http.rs) — lightweight HTTP/1.1 keep-alive client with chunked decoding and 5-min bootstrap DNS cache
+- [src/odoh.rs](src/odoh.rs) — RFC 9230 ODoH config caching/refresh, block-aligned query padding, encryption/decryption
+- [src/server.rs](src/server.rs) — local UDP & TCP DNS listeners with concurrency limiting, 30s TCP idle timeout, and `SERVFAIL` fallback
+- [cloudflare-worker/worker.js](cloudflare-worker/worker.js) — AmarDNS Cloudflare Worker supporting both DoH (RFC 8484) and ODoH target (RFC 9230)
