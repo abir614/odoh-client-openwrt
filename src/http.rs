@@ -1,10 +1,10 @@
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, RwLock};
 use tokio::time::timeout;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::TlsConnector;
@@ -15,13 +15,15 @@ use crate::tls::server_name;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 128 * 1024;
 const MAX_IDLE_CONNS: usize = 4;
+const DNS_CACHE_TTL: Duration = Duration::from_secs(300);
 
 pub struct HttpResponse {
     pub status: u16,
     pub body: Vec<u8>,
 }
 
-/// Minimal pure-Rust HTTPS/1.1 client with a small keep-alive connection pool.
+/// Minimal pure-Rust HTTPS/1.1 client with a keep-alive connection pool and
+/// short-lived bootstrap DNS cache (avoids plain-DNS leaks and RTT on reconnects).
 pub struct HttpsClient {
     host: String,
     port: u16,
@@ -31,6 +33,7 @@ pub struct HttpsClient {
     connector: TlsConnector,
     max_idle: usize,
     idle: Mutex<Vec<TlsStream<TcpStream>>>,
+    dns_cache: RwLock<Option<(SocketAddr, Instant)>>,
 }
 
 impl HttpsClient {
@@ -51,6 +54,7 @@ impl HttpsClient {
             connector,
             max_idle: MAX_IDLE_CONNS,
             idle: Mutex::new(Vec::new()),
+            dns_cache: RwLock::new(None),
         }
     }
 
@@ -140,7 +144,18 @@ impl HttpsClient {
         Ok(resp)
     }
 
-    async fn connect(&self) -> io::Result<TlsStream<TcpStream>> {
+    async fn resolve_cached(&self) -> io::Result<SocketAddr> {
+        if let Some(ip) = self.override_ip {
+            return Ok(SocketAddr::new(ip, self.port));
+        }
+        {
+            let guard = self.dns_cache.read().await;
+            if let Some((addr, at)) = *guard {
+                if at.elapsed() < DNS_CACHE_TTL {
+                    return Ok(addr);
+                }
+            }
+        }
         let addr = resolve_host(
             &self.host,
             self.port,
@@ -149,10 +164,25 @@ impl HttpsClient {
             self.req_timeout,
         )
         .await?;
+        *self.dns_cache.write().await = Some((addr, Instant::now()));
+        Ok(addr)
+    }
 
-        let tcp = timeout(self.req_timeout, TcpStream::connect(addr))
+    async fn connect(&self) -> io::Result<TlsStream<TcpStream>> {
+        let addr = self.resolve_cached().await?;
+
+        let tcp = match timeout(self.req_timeout, TcpStream::connect(addr))
             .await
-            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "TCP connect timeout"))??;
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "TCP connect timeout"))
+            .and_then(|r| r)
+        {
+            Ok(s) => s,
+            Err(e) => {
+                // Invalidate cached IP in case the upstream rotated addresses.
+                *self.dns_cache.write().await = None;
+                return Err(e);
+            }
+        };
         let _ = tcp.set_nodelay(true);
 
         let sni = server_name(&self.host)?;

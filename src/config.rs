@@ -56,7 +56,7 @@ pub struct Config {
     pub config_refresh: Duration,
     /// Upstream HTTPS request timeout.
     pub timeout: Duration,
-    /// Padding length (in bytes) added to plaintext ODoH queries (0 = no padding).
+    /// Block-aligned padding size (bytes) for ODoH queries (0 = disabled, default 128).
     pub padding: usize,
     /// Maximum concurrent in-flight DNS queries.
     pub max_concurrency: usize,
@@ -73,7 +73,7 @@ impl Default for Config {
             bootstrap: Vec::new(),
             config_refresh: Duration::from_secs(3600),
             timeout: Duration::from_secs(5),
-            padding: 0,
+            padding: 128,
             max_concurrency: 64,
             verbose: false,
         }
@@ -452,7 +452,7 @@ OPTIONS:
         --target-ip <IP>           Static IP override for target (single upstream only)
         --config-refresh <SECS>    ObliviousDoHConfigs refresh interval [default: 3600]
         --timeout <MS>             Upstream HTTPS timeout in milliseconds [default: 5000]
-        --padding <BYTES>          Plaintext ODoH query padding bytes [default: 0]
+        --padding <BYTES>          Block-aligned ODoH query padding bytes (0 = off) [default: 128]
         --max-concurrency <N>      Max concurrent in-flight DNS queries [default: 64]
     -v, --verbose                  Enable verbose logging to stderr
     -h, --help                     Print help information

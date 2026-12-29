@@ -220,7 +220,8 @@ impl UpstreamClient {
         dns_query: &[u8],
         config_contents: &ObliviousDoHConfigContents,
     ) -> Result<Vec<u8>, QueryError> {
-        let query_plaintext = ObliviousDoHMessagePlaintext::new(dns_query, self.padding);
+        let pad_len = block_pad_len(dns_query.len(), self.padding);
+        let query_plaintext = ObliviousDoHMessagePlaintext::new(dns_query, pad_len);
         let (query_enc, cli_secret) =
             encrypt_query(&query_plaintext, config_contents, &mut rand::rng())
                 .map_err(|e| QueryError::Fatal(format!("ODoH encrypt_query failed: {e}")))?;
@@ -333,6 +334,20 @@ impl UpstreamClient {
         }
 
         parse_odoh_config(&resp.body)
+    }
+}
+
+fn block_pad_len(dns_len: usize, block: usize) -> usize {
+    if block == 0 {
+        return 0;
+    }
+    // Account for the 4-byte ObliviousDoHMessagePlaintext framing (len_dns + len_pad).
+    let total = dns_len.saturating_add(4);
+    let rem = total % block;
+    if rem == 0 {
+        0
+    } else {
+        block - rem
     }
 }
 

@@ -495,9 +495,13 @@ function parsePlaintext(qPlain) {
   return dnsMsg;
 }
 
-function encodePlaintext(dnsMsg) {
-  // ObliviousDoHMessagePlaintext: len(dns)(2) || dns || len(padding)(2)=0
-  return concatBytes(u16be(dnsMsg.length), dnsMsg, new Uint8Array(2));
+function encodePlaintext(dnsMsg, block = 128) {
+  // ObliviousDoHMessagePlaintext: len(dns)(2) || dns || len(padding)(2) || padding
+  // Block-aligned padding hides blocked vs allowed response size differences from relays.
+  const total = 4 + dnsMsg.length;
+  const rem = block > 0 ? total % block : 0;
+  const padLen = rem === 0 ? 0 : block - rem;
+  return concatBytes(u16be(dnsMsg.length), dnsMsg, u16be(padLen), new Uint8Array(padLen));
 }
 
 async function handleOdohQuery(rawBody, env, ctx) {
