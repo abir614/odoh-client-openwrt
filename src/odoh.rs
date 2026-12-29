@@ -1,5 +1,5 @@
 use std::io;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use odoh_rs::{
@@ -14,7 +14,7 @@ use crate::tls::build_tls_connector;
 
 const ODOH_CONTENT_TYPE: &str = "application/oblivious-dns-message";
 const MIN_REFRESH_BACKOFF: Duration = Duration::from_secs(30);
-const UNHEALTHY_COOLDOWN_MS: u64 = 15_000;
+const UNHEALTHY_COOLDOWN_SECS: u32 = 15;
 
 struct CachedConfig {
     contents: ObliviousDoHConfigContents,
@@ -32,8 +32,9 @@ struct UpstreamClient {
     padding: usize,
     verbose: bool,
     cached: RwLock<Option<CachedConfig>>,
-    /// Monotonic millis (relative to `OdohClient::started_at`) until which this upstream is skipped.
-    unhealthy_until_ms: AtomicU64,
+    /// Monotonic seconds (relative to `OdohClient::started_at`) until which this upstream is skipped.
+    /// Uses `AtomicU32` (not `AtomicU64`) so 32-bit MIPS (`ath79` / `ramips`) compiles cleanly.
+    unhealthy_until_secs: AtomicU32,
 }
 
 pub struct OdohClient {
@@ -80,8 +81,8 @@ impl OdohClient {
         })
     }
 
-    fn now_ms(&self) -> u64 {
-        self.started_at.elapsed().as_millis() as u64
+    fn now_secs(&self) -> u32 {
+        self.started_at.elapsed().as_secs() as u32
     }
 
     /// Best-effort warmup of each configured upstream's `ObliviousDoHConfigs`.
@@ -99,7 +100,7 @@ impl OdohClient {
     pub async fn resolve(&self, dns_query: &[u8]) -> io::Result<Vec<u8>> {
         let count = self.upstreams.len();
         let start = self.next_idx.fetch_add(1, Ordering::Relaxed) % count;
-        let now = self.now_ms();
+        let now = self.now_secs();
 
         // First pass: try healthy upstreams in round-robin order.
         // Second pass: if all were in cooldown, still try them so we never stall permanently.
@@ -108,7 +109,7 @@ impl OdohClient {
             for offset in 0..count {
                 let idx = (start + offset) % count;
                 let u = &self.upstreams[idx];
-                let until = u.unhealthy_until_ms.load(Ordering::Relaxed);
+                let until = u.unhealthy_until_secs.load(Ordering::Relaxed);
                 let is_unhealthy = until > now;
 
                 if skip_unhealthy && is_unhealthy {
@@ -121,13 +122,13 @@ impl OdohClient {
                 match u.resolve(dns_query).await {
                     Ok(resp) => {
                         if until != 0 {
-                            u.unhealthy_until_ms.store(0, Ordering::Relaxed);
+                            u.unhealthy_until_secs.store(0, Ordering::Relaxed);
                         }
                         return Ok(resp);
                     }
                     Err(e) => {
-                        u.unhealthy_until_ms
-                            .store(now.saturating_add(UNHEALTHY_COOLDOWN_MS), Ordering::Relaxed);
+                        u.unhealthy_until_secs
+                            .store(now.saturating_add(UNHEALTHY_COOLDOWN_SECS), Ordering::Relaxed);
                         if self.verbose {
                             eprintln!("[odoh] upstream {} failed ({e}), failing over", u.label);
                         }
@@ -191,7 +192,7 @@ impl UpstreamClient {
             padding: cfg.padding,
             verbose: cfg.verbose,
             cached: RwLock::new(None),
-            unhealthy_until_ms: AtomicU64::new(0),
+            unhealthy_until_secs: AtomicU32::new(0),
         }
     }
 
