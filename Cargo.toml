@@ -1,0 +1,36 @@
+[package]
+name = "odoh-client"
+version = "0.1.0"
+edition = "2021"
+description = "Pure-Rust Oblivious DoH (ODoH / RFC 9230) local DNS forwarder optimized for OpenWrt"
+license = "MIT OR Apache-2.0"
+
+[features]
+# Pure-Rust TLS cryptography (zero C dependencies, easy OpenWrt musl cross-compilation).
+# NOTE: rustls-rustcrypto is experimental; use `tls-ring` for production if your target supports ring.
+default = ["tls-rustcrypto"]
+tls-rustcrypto = ["dep:rustls-rustcrypto"]
+tls-ring = ["rustls/ring", "tokio-rustls/ring"]
+
+[dependencies]
+# Async runtime (minimal features, single-threaded current_thread flavor for low RAM on routers)
+tokio = { version = "1", features = ["rt", "net", "time", "signal", "sync", "io-util", "macros"] }
+
+# TLS (pure Rust by default via rustls-rustcrypto, optional ring backend)
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+rustls-rustcrypto = { version = "0.0.2-alpha", optional = true }
+tokio-rustls = { version = "0.26", default-features = false, features = ["tls12"] }
+webpki-roots = "0.26"
+
+# ODoH protocol (RFC 9230) built on pure-Rust hpke
+odoh-rs = "1.0"
+
+# OS CSPRNG (pure Rust getrandom syscall on Linux/musl)
+rand = "0.8"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

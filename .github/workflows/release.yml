@@ -1,0 +1,125 @@
+name: Build and Release (OpenWrt)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Tier 2 musl targets (stable Rust)
+          - target: x86_64-unknown-linux-musl
+            toolchain: stable
+            extra_args: ""
+            use_cross: false
+            arch_label: x86_64
+          - target: aarch64-unknown-linux-musl
+            toolchain: stable
+            extra_args: ""
+            use_cross: true
+            arch_label: aarch64
+          - target: armv7-unknown-linux-musleabihf
+            toolchain: stable
+            extra_args: ""
+            use_cross: true
+            arch_label: armv7
+          # Tier 3 MIPS musl targets (nightly + build-std, common on OpenWrt ramips/ath79)
+          - target: mipsel-unknown-linux-musl
+            toolchain: nightly
+            extra_args: "-Z build-std=std,panic_abort"
+            use_cross: true
+            arch_label: mipsel
+          - target: mips-unknown-linux-musl
+            toolchain: nightly
+            extra_args: "-Z build-std=std,panic_abort"
+            use_cross: true
+            arch_label: mips
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.toolchain }}
+          targets: ${{ matrix.use_cross == false && matrix.target || '' }}
+          components: ${{ matrix.toolchain == 'nightly' && 'rust-src' || '' }}
+
+      - name: Install musl-tools (native x86_64 musl)
+        if: matrix.use_cross == false
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Install cross
+        if: matrix.use_cross == true
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cross
+
+      - name: Build release binary (native)
+        if: matrix.use_cross == false
+        run: cargo build --release --target ${{ matrix.target }} ${{ matrix.extra_args }}
+
+      - name: Build release binary (cross)
+        if: matrix.use_cross == true
+        run: cross build --release --target ${{ matrix.target }} ${{ matrix.extra_args }}
+
+      - name: Package release archive
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCH_LABEL: ${{ matrix.arch_label }}
+        run: |
+          VERSION="${GITHUB_REF_NAME:-dev}"
+          PKG_NAME="odoh-client-${VERSION}-openwrt-${ARCH_LABEL}"
+          mkdir -p "dist/${PKG_NAME}/openwrt"
+          cp "target/${TARGET}/release/odoh-client" "dist/${PKG_NAME}/odoh-client"
+          chmod +x "dist/${PKG_NAME}/odoh-client"
+          cp openwrt/odoh-client.init "dist/${PKG_NAME}/openwrt/odoh-client.init"
+          cp openwrt/odoh-client.config "dist/${PKG_NAME}/openwrt/odoh-client.config"
+          cp README.md "dist/${PKG_NAME}/README.md"
+          tar -C dist -czf "dist/${PKG_NAME}.tar.gz" "${PKG_NAME}"
+          rm -rf "dist/${PKG_NAME}"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: odoh-client-${{ matrix.arch_label }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: sha256sum *.tar.gz > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release-assets/*.tar.gz
+            release-assets/SHA256SUMS.txt
+          generate_release_notes: true

@@ -1,0 +1,370 @@
+use std::io;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use odoh_rs::{
+    compose, decrypt_response, encrypt_query, parse, ObliviousDoHConfigContents,
+    ObliviousDoHConfigs, ObliviousDoHMessage, ObliviousDoHMessagePlaintext,
+};
+use rand::rngs::OsRng;
+use tokio::sync::RwLock;
+
+use crate::config::{Config, Upstream};
+use crate::http::{percent_encode, HttpsClient};
+use crate::tls::build_tls_connector;
+
+const ODOH_CONTENT_TYPE: &str = "application/oblivious-dns-message";
+const MIN_REFRESH_BACKOFF: Duration = Duration::from_secs(30);
+const UNHEALTHY_COOLDOWN_MS: u64 = 15_000;
+
+struct CachedConfig {
+    contents: ObliviousDoHConfigContents,
+    fetched_at: Instant,
+}
+
+struct UpstreamClient {
+    label: String,
+    proxy_client: HttpsClient,
+    target_client: HttpsClient,
+    proxy_query_path: String,
+    target_config_path: String,
+    static_config: Option<ObliviousDoHConfigContents>,
+    config_refresh: Duration,
+    padding: usize,
+    verbose: bool,
+    cached: RwLock<Option<CachedConfig>>,
+    /// Monotonic millis (relative to `OdohClient::started_at`) until which this upstream is skipped.
+    unhealthy_until_ms: AtomicU64,
+}
+
+pub struct OdohClient {
+    upstreams: Vec<UpstreamClient>,
+    next_idx: AtomicUsize,
+    started_at: Instant,
+    verbose: bool,
+}
+
+impl OdohClient {
+    pub fn new(cfg: &Config) -> io::Result<Self> {
+        let connector = build_tls_connector()?;
+        let static_config = match &cfg.odoh_config_hex {
+            Some(bytes) => Some(parse_odoh_config(bytes)?),
+            None => None,
+        };
+
+        let mut upstreams = Vec::with_capacity(cfg.upstreams.len());
+        for u in &cfg.upstreams {
+            upstreams.push(UpstreamClient::new(
+                u,
+                cfg,
+                connector.clone(),
+                if cfg.upstreams.len() == 1 {
+                    static_config.clone()
+                } else {
+                    None
+                },
+            ));
+        }
+
+        if upstreams.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "no ODoH upstreams configured",
+            ));
+        }
+
+        Ok(Self {
+            upstreams,
+            next_idx: AtomicUsize::new(0),
+            started_at: Instant::now(),
+            verbose: cfg.verbose,
+        })
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.started_at.elapsed().as_millis() as u64
+    }
+
+    /// Best-effort warmup of each configured upstream's `ObliviousDoHConfigs`.
+    pub async fn warmup(&self) {
+        for u in &self.upstreams {
+            match u.get_config(false).await {
+                Ok(_) => eprintln!("[odoh] ready: {}", u.label),
+                Err(e) => eprintln!("[odoh] warning: {} initial config fetch failed ({e}); will retry on demand", u.label),
+            }
+        }
+    }
+
+    /// Resolves a wire-format DNS query using round-robin load balancing with automatic failover
+    /// across all configured relay+target combinations.
+    pub async fn resolve(&self, dns_query: &[u8]) -> io::Result<Vec<u8>> {
+        let count = self.upstreams.len();
+        let start = self.next_idx.fetch_add(1, Ordering::Relaxed) % count;
+        let now = self.now_ms();
+
+        // First pass: try healthy upstreams in round-robin order.
+        // Second pass: if all were in cooldown, still try them so we never stall permanently.
+        let mut last_err: Option<io::Error> = None;
+        for skip_unhealthy in [true, false] {
+            for offset in 0..count {
+                let idx = (start + offset) % count;
+                let u = &self.upstreams[idx];
+                let until = u.unhealthy_until_ms.load(Ordering::Relaxed);
+                let is_unhealthy = until > now;
+
+                if skip_unhealthy && is_unhealthy {
+                    continue;
+                }
+                if !skip_unhealthy && !is_unhealthy {
+                    continue; // already tried in the first pass
+                }
+
+                match u.resolve(dns_query).await {
+                    Ok(resp) => {
+                        if until != 0 {
+                            u.unhealthy_until_ms.store(0, Ordering::Relaxed);
+                        }
+                        return Ok(resp);
+                    }
+                    Err(e) => {
+                        u.unhealthy_until_ms
+                            .store(now.saturating_add(UNHEALTHY_COOLDOWN_MS), Ordering::Relaxed);
+                        if self.verbose {
+                            eprintln!("[odoh] upstream {} failed ({e}), failing over", u.label);
+                        }
+                        last_err = Some(e);
+                    }
+                }
+            }
+        }
+
+        Err(last_err.unwrap_or_else(|| {
+            io::Error::new(io::ErrorKind::Other, "all ODoH upstreams failed")
+        }))
+    }
+}
+
+impl UpstreamClient {
+    fn new(
+        u: &Upstream,
+        cfg: &Config,
+        connector: tokio_rustls::TlsConnector,
+        static_config: Option<ObliviousDoHConfigContents>,
+    ) -> Self {
+        let label = format!(
+            "https://{}:{}{} -> {}{}",
+            u.proxy.host, u.proxy.port, u.proxy.path, u.target_host, u.target_path
+        );
+
+        let proxy_client = HttpsClient::new(
+            u.proxy.host.clone(),
+            u.proxy.port,
+            u.proxy_ip,
+            cfg.bootstrap.clone(),
+            cfg.timeout,
+            connector.clone(),
+        );
+
+        let target_client = HttpsClient::new(
+            u.target_host.clone(),
+            u.target_port,
+            u.target_ip,
+            cfg.bootstrap.clone(),
+            cfg.timeout,
+            connector,
+        );
+
+        let proxy_query_path = format!(
+            "{}?targethost={}&targetpath={}",
+            u.proxy.path,
+            percent_encode(&u.target_host),
+            percent_encode(&u.target_path),
+        );
+
+        Self {
+            label,
+            proxy_client,
+            target_client,
+            proxy_query_path,
+            target_config_path: u.target_config_path.clone(),
+            static_config,
+            config_refresh: cfg.config_refresh,
+            padding: cfg.padding,
+            verbose: cfg.verbose,
+            cached: RwLock::new(None),
+            unhealthy_until_ms: AtomicU64::new(0),
+        }
+    }
+
+    async fn resolve(&self, dns_query: &[u8]) -> io::Result<Vec<u8>> {
+        let config_contents = self.get_config(false).await?;
+        match self.send_odoh_query(dns_query, &config_contents).await {
+            Ok(resp) => Ok(resp),
+            Err(QueryError::RefreshNeeded(msg)) if self.static_config.is_none() => {
+                if self.verbose {
+                    eprintln!("[odoh] {} {msg}; attempting config refresh", self.label);
+                }
+                let refreshed = self.get_config(true).await?;
+                self.send_odoh_query(dns_query, &refreshed)
+                    .await
+                    .map_err(|e| e.into_io())
+            }
+            Err(e) => Err(e.into_io()),
+        }
+    }
+
+    async fn send_odoh_query(
+        &self,
+        dns_query: &[u8],
+        config_contents: &ObliviousDoHConfigContents,
+    ) -> Result<Vec<u8>, QueryError> {
+        let query_plaintext = ObliviousDoHMessagePlaintext::new(dns_query, self.padding);
+        let (query_enc, cli_secret) = encrypt_query(&query_plaintext, config_contents, &mut OsRng)
+            .map_err(|e| QueryError::Fatal(format!("ODoH encrypt_query failed: {e}")))?;
+
+        let query_bytes = compose(&query_enc)
+            .map_err(|e| QueryError::Fatal(format!("ODoH compose query failed: {e}")))?;
+
+        let resp = self
+            .proxy_client
+            .post(
+                &self.proxy_query_path,
+                ODOH_CONTENT_TYPE,
+                ODOH_CONTENT_TYPE,
+                &query_bytes,
+            )
+            .await
+            .map_err(|e| QueryError::Fatal(format!("ODoH proxy request failed: {e}")))?;
+
+        if resp.status == 401 {
+            return Err(QueryError::RefreshNeeded(
+                "proxy/target returned HTTP 401 (stale key?)".to_string(),
+            ));
+        }
+        if resp.status != 200 {
+            return Err(QueryError::Fatal(format!(
+                "ODoH proxy returned HTTP {}",
+                resp.status
+            )));
+        }
+
+        let mut slice = resp.body.as_slice();
+        let resp_enc: ObliviousDoHMessage = parse(&mut slice)
+            .map_err(|e| QueryError::Fatal(format!("ODoH parse response failed: {e}")))?;
+
+        let resp_dec = decrypt_response(&query_plaintext, &resp_enc, cli_secret)
+            .map_err(|e| QueryError::RefreshNeeded(format!("ODoH decrypt_response failed: {e}")))?;
+
+        Ok(resp_dec.into_msg().to_vec())
+    }
+
+    async fn get_config(&self, force_refresh: bool) -> io::Result<ObliviousDoHConfigContents> {
+        if let Some(static_cfg) = &self.static_config {
+            return Ok(static_cfg.clone());
+        }
+
+        {
+            let guard = self.cached.read().await;
+            if let Some(entry) = guard.as_ref() {
+                let age = entry.fetched_at.elapsed();
+                if (!force_refresh && age < self.config_refresh)
+                    || (force_refresh && age < MIN_REFRESH_BACKOFF)
+                {
+                    return Ok(entry.contents.clone());
+                }
+            }
+        }
+
+        let mut guard = self.cached.write().await;
+        if let Some(entry) = guard.as_ref() {
+            let age = entry.fetched_at.elapsed();
+            if (!force_refresh && age < self.config_refresh)
+                || (force_refresh && age < MIN_REFRESH_BACKOFF)
+            {
+                return Ok(entry.contents.clone());
+            }
+        }
+
+        match self.fetch_remote_config().await {
+            Ok(contents) => {
+                *guard = Some(CachedConfig {
+                    contents: contents.clone(),
+                    fetched_at: Instant::now(),
+                });
+                if self.verbose {
+                    eprintln!("[odoh] {} fetched fresh ObliviousDoHConfigs", self.label);
+                }
+                Ok(contents)
+            }
+            Err(e) => {
+                if let Some(entry) = guard.as_ref() {
+                    eprintln!(
+                        "[odoh] {} config refresh failed ({e}), keeping previous config",
+                        self.label
+                    );
+                    Ok(entry.contents.clone())
+                } else {
+                    Err(e)
+                }
+            }
+        }
+    }
+
+    async fn fetch_remote_config(&self) -> io::Result<ObliviousDoHConfigContents> {
+        let resp = self
+            .target_client
+            .get(&self.target_config_path, "application/octet-stream")
+            .await
+            .map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!("failed to fetch {}: {e}", self.target_config_path),
+                )
+            })?;
+
+        if resp.status != 200 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{} returned HTTP {}", self.target_config_path, resp.status),
+            ));
+        }
+
+        parse_odoh_config(&resp.body)
+    }
+}
+
+fn parse_odoh_config(bytes: &[u8]) -> io::Result<ObliviousDoHConfigContents> {
+    let mut slice = bytes;
+    let configs: ObliviousDoHConfigs = parse(&mut slice).map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid ObliviousDoHConfigs: {e}"),
+        )
+    })?;
+
+    configs
+        .into_iter()
+        .next()
+        .map(Into::into)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "ObliviousDoHConfigs contained no supported config",
+            )
+        })
+}
+
+enum QueryError {
+    RefreshNeeded(String),
+    Fatal(String),
+}
+
+impl QueryError {
+    fn into_io(self) -> io::Error {
+        match self {
+            QueryError::RefreshNeeded(msg) | QueryError::Fatal(msg) => {
+                io::Error::new(io::ErrorKind::Other, msg)
+            }
+        }
+    }
+}

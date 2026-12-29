@@ -1,0 +1,463 @@
+use std::env;
+use std::net::{IpAddr, SocketAddr};
+use std::time::Duration;
+
+#[derive(Debug, Clone)]
+pub struct Endpoint {
+    pub host: String,
+    pub port: u16,
+    pub path: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Upstream {
+    /// ODoH proxy/relay endpoint (HTTPS).
+    pub proxy: Endpoint,
+    /// ODoH target hostname (e.g., "odoh.cloudflare-dns.com").
+    pub target_host: String,
+    /// ODoH target port (for fetching `.well-known/odohconfigs`).
+    pub target_port: u16,
+    /// ODoH target DNS query path (default: "/dns-query").
+    pub target_path: String,
+    /// Path on target for fetching `ObliviousDoHConfigs` (default: "/.well-known/odohconfigs").
+    pub target_config_path: String,
+    /// Optional static IP override for this upstream's proxy.
+    pub proxy_ip: Option<IpAddr>,
+    /// Optional static IP override for this upstream's target.
+    pub target_ip: Option<IpAddr>,
+}
+
+/// Default independent ODoH relay + target pairs (load-balanced round-robin).
+pub const DEFAULT_UPSTREAMS: &[(&str, &str)] = &[
+    (
+        "https://odoh-relay.edgecompute.app/dns-query",
+        "odoh.cloudflare-dns.com",
+    ),
+    (
+        "https://odoh-relay.numa.rs/relay",
+        "odoh.cloudflare-dns.com",
+    ),
+];
+
+/// Default local listen address (one dedicated thread per address; add more with `--listen`).
+pub const DEFAULT_LISTEN: &[&str] = &["127.0.0.1:5650"];
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// Local addresses to listen on for UDP and TCP DNS queries (one thread per address).
+    pub listen: Vec<SocketAddr>,
+    /// One or more ODoH relay+target upstream combinations (round-robin load balanced).
+    pub upstreams: Vec<Upstream>,
+    /// Optional hex-encoded static `ObliviousDoHConfigs` (applies to single upstream; skips fetch).
+    pub odoh_config_hex: Option<Vec<u8>>,
+    /// Bootstrap DNS servers used to resolve proxy/target hostnames.
+    pub bootstrap: Vec<SocketAddr>,
+    /// Periodic interval to refresh `ObliviousDoHConfigs` from each target.
+    pub config_refresh: Duration,
+    /// Upstream HTTPS request timeout.
+    pub timeout: Duration,
+    /// Padding length (in bytes) added to plaintext ODoH queries (0 = no padding).
+    pub padding: usize,
+    /// Maximum concurrent in-flight DNS queries.
+    pub max_concurrency: usize,
+    /// Verbose debug logging to stderr.
+    pub verbose: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            listen: Vec::new(),
+            upstreams: Vec::new(),
+            odoh_config_hex: None,
+            bootstrap: Vec::new(),
+            config_refresh: Duration::from_secs(3600),
+            timeout: Duration::from_secs(5),
+            padding: 0,
+            max_concurrency: 64,
+            verbose: false,
+        }
+    }
+}
+
+impl Config {
+    pub fn from_args() -> Result<Option<Self>, String> {
+        let mut cfg = Config::default();
+        let mut args = env::args().skip(1);
+
+        // Legacy single-upstream flags (used if --proxy is provided).
+        let mut single_proxy: Option<Endpoint> = None;
+        let mut single_target_host = "odoh.cloudflare-dns.com".to_string();
+        let mut single_target_port = 443u16;
+        let mut single_target_path = "/dns-query".to_string();
+        let mut target_config_path = "/.well-known/odohconfigs".to_string();
+        let mut single_proxy_ip: Option<IpAddr> = None;
+        let mut single_target_ip: Option<IpAddr> = None;
+
+        while let Some(arg) = args.next() {
+            if arg == "-h" || arg == "--help" {
+                print_help();
+                return Ok(None);
+            }
+            if arg == "-V" || arg == "--version" {
+                println!("odoh-client {}", env!("CARGO_PKG_VERSION"));
+                return Ok(None);
+            }
+            if arg == "-v" || arg == "--verbose" {
+                cfg.verbose = true;
+                continue;
+            }
+
+            let (flag, inline_val) = match arg.split_once('=') {
+                Some((f, v)) => (f, Some(v.to_string())),
+                None => (arg.as_str(), None),
+            };
+
+            let mut need_val = || -> Result<String, String> {
+                match inline_val.clone() {
+                    Some(v) => Ok(v),
+                    None => args
+                        .next()
+                        .ok_or_else(|| format!("missing value for argument '{flag}'")),
+                }
+            };
+
+            match flag {
+                "-l" | "--listen" => {
+                    let v = need_val()?;
+                    for part in v.split(',') {
+                        let part = part.trim();
+                        if part.is_empty() {
+                            continue;
+                        }
+                        let addr: SocketAddr = part
+                            .parse()
+                            .map_err(|e| format!("invalid --listen address '{part}': {e}"))?;
+                        cfg.listen.push(addr);
+                    }
+                }
+                "-u" | "--upstream" => {
+                    let v = need_val()?;
+                    let upstream = parse_upstream(&v, &target_config_path)
+                        .map_err(|e| format!("invalid --upstream '{v}': {e}"))?;
+                    cfg.upstreams.push(upstream);
+                }
+                "-p" | "--proxy" => {
+                    let v = need_val()?;
+                    single_proxy = Some(
+                        parse_https_url(&v)
+                            .map_err(|e| format!("invalid --proxy URL '{v}': {e}"))?,
+                    );
+                }
+                "-t" | "--target-host" => {
+                    let v = need_val()?;
+                    if v.contains('/') || v.contains(':') {
+                        let ep = parse_https_url(&v)
+                            .map_err(|e| format!("invalid --target-host '{v}': {e}"))?;
+                        single_target_host = ep.host;
+                        single_target_port = ep.port;
+                        if ep.path != "/" {
+                            single_target_path = ep.path;
+                        }
+                    } else {
+                        single_target_host = v;
+                    }
+                }
+                "--target-port" => {
+                    let v = need_val()?;
+                    single_target_port = v
+                        .parse()
+                        .map_err(|e| format!("invalid --target-port '{v}': {e}"))?;
+                }
+                "--target-path" => {
+                    let v = need_val()?;
+                    single_target_path = ensure_leading_slash(&v);
+                }
+                "--target-config-path" => {
+                    let v = need_val()?;
+                    target_config_path = ensure_leading_slash(&v);
+                    for u in &mut cfg.upstreams {
+                        u.target_config_path = target_config_path.clone();
+                    }
+                }
+                "--odoh-config-hex" => {
+                    let v = need_val()?;
+                    cfg.odoh_config_hex = Some(
+                        decode_hex(&v)
+                            .map_err(|e| format!("invalid --odoh-config-hex: {e}"))?,
+                    );
+                }
+                "-b" | "--bootstrap" => {
+                    let v = need_val()?;
+                    for part in v.split(',') {
+                        let part = part.trim();
+                        if part.is_empty() {
+                            continue;
+                        }
+                        let addr: SocketAddr = if let Ok(sa) = part.parse() {
+                            sa
+                        } else if let Ok(ip) = part.parse::<IpAddr>() {
+                            SocketAddr::new(ip, 53)
+                        } else {
+                            return Err(format!("invalid --bootstrap entry '{part}'"));
+                        };
+                        cfg.bootstrap.push(addr);
+                    }
+                }
+                "--proxy-ip" => {
+                    let v = need_val()?;
+                    single_proxy_ip = Some(
+                        v.parse()
+                            .map_err(|e| format!("invalid --proxy-ip '{v}': {e}"))?,
+                    );
+                }
+                "--target-ip" => {
+                    let v = need_val()?;
+                    single_target_ip = Some(
+                        v.parse()
+                            .map_err(|e| format!("invalid --target-ip '{v}': {e}"))?,
+                    );
+                }
+                "--config-refresh" => {
+                    let v = need_val()?;
+                    let secs: u64 = v
+                        .parse()
+                        .map_err(|e| format!("invalid --config-refresh '{v}': {e}"))?;
+                    cfg.config_refresh = Duration::from_secs(secs.max(30));
+                }
+                "--timeout" => {
+                    let v = need_val()?;
+                    let ms: u64 = v
+                        .parse()
+                        .map_err(|e| format!("invalid --timeout '{v}': {e}"))?;
+                    cfg.timeout = Duration::from_millis(ms.max(250));
+                }
+                "--padding" => {
+                    let v = need_val()?;
+                    cfg.padding = v
+                        .parse()
+                        .map_err(|e| format!("invalid --padding '{v}': {e}"))?;
+                }
+                "--max-concurrency" => {
+                    let v = need_val()?;
+                    let n: usize = v
+                        .parse()
+                        .map_err(|e| format!("invalid --max-concurrency '{v}': {e}"))?;
+                    cfg.max_concurrency = n.max(1);
+                }
+                _ => {
+                    return Err(format!("unknown argument '{arg}' (try --help)"));
+                }
+            }
+        }
+
+        // Append legacy single-upstream flags if --proxy was given.
+        if let Some(proxy) = single_proxy {
+            if single_target_host.is_empty() {
+                return Err("missing --target-host".to_string());
+            }
+            cfg.upstreams.push(Upstream {
+                proxy,
+                target_host: single_target_host,
+                target_port: single_target_port,
+                target_path: single_target_path,
+                target_config_path: target_config_path.clone(),
+                proxy_ip: single_proxy_ip,
+                target_ip: single_target_ip,
+            });
+        }
+
+        // Default to 1 local listener thread (127.0.0.1:5650).
+        if cfg.listen.is_empty() {
+            for addr in DEFAULT_LISTEN {
+                cfg.listen.push(addr.parse().unwrap());
+            }
+        }
+
+        // Default to 2 independent load-balanced relay+target pairs if none specified.
+        if cfg.upstreams.is_empty() {
+            for &(proxy_url, target_host) in DEFAULT_UPSTREAMS {
+                let proxy = parse_https_url(proxy_url)
+                    .map_err(|e| format!("invalid default proxy '{proxy_url}': {e}"))?;
+                cfg.upstreams.push(Upstream {
+                    proxy,
+                    target_host: target_host.to_string(),
+                    target_port: 443,
+                    target_path: "/dns-query".to_string(),
+                    target_config_path: target_config_path.clone(),
+                    proxy_ip: None,
+                    target_ip: None,
+                });
+            }
+        }
+
+        // If static IP overrides were provided with a single upstream, apply them.
+        if cfg.upstreams.len() == 1 {
+            if cfg.upstreams[0].proxy_ip.is_none() {
+                cfg.upstreams[0].proxy_ip = single_proxy_ip;
+            }
+            if cfg.upstreams[0].target_ip.is_none() {
+                cfg.upstreams[0].target_ip = single_target_ip;
+            }
+        }
+
+        Ok(Some(cfg))
+    }
+}
+
+/// Parses `<proxy_https_url>,<target_host[:port][/path]>` (also accepts `|` as separator).
+fn parse_upstream(raw: &str, target_config_path: &str) -> Result<Upstream, String> {
+    let (proxy_raw, target_raw) = raw
+        .split_once(',')
+        .or_else(|| raw.split_once('|'))
+        .ok_or_else(|| "expected '<proxy_url>,<target_host[:port][/path]>'".to_string())?;
+
+    let proxy = parse_https_url(proxy_raw.trim())?;
+    let target_raw = target_raw.trim();
+    if target_raw.is_empty() {
+        return Err("empty target host".to_string());
+    }
+    let target_ep = parse_https_url(target_raw)?;
+
+    Ok(Upstream {
+        proxy,
+        target_host: target_ep.host,
+        target_port: target_ep.port,
+        target_path: target_ep.path,
+        target_config_path: target_config_path.to_string(),
+        proxy_ip: None,
+        target_ip: None,
+    })
+}
+
+fn ensure_leading_slash(s: &str) -> String {
+    if s.starts_with('/') {
+        s.to_string()
+    } else {
+        format!("/{s}")
+    }
+}
+
+/// Parses `https://host[:port][/path]` or bare `host[:port][/path]`.
+pub fn parse_https_url(raw: &str) -> Result<Endpoint, String> {
+    let without_scheme = if let Some(rest) = raw.strip_prefix("https://") {
+        rest
+    } else if raw.contains("://") {
+        return Err("only https:// URLs are supported".to_string());
+    } else {
+        raw
+    };
+
+    let (authority, path) = match without_scheme.find('/') {
+        Some(idx) => {
+            let (a, p) = without_scheme.split_at(idx);
+            let p = p.split('?').next().unwrap_or(p);
+            (a, if p.is_empty() { "/" } else { p })
+        }
+        None => (without_scheme, "/dns-query"),
+    };
+
+    if authority.is_empty() {
+        return Err("empty host".to_string());
+    }
+
+    let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
+        // IPv6 literal: [::1]:443 or [::1]
+        let end = rest
+            .find(']')
+            .ok_or_else(|| "unclosed '[' in IPv6 host".to_string())?;
+        let ipv6 = &rest[..end];
+        let after = &rest[end + 1..];
+        let port = if let Some(p) = after.strip_prefix(':') {
+            p.parse::<u16>()
+                .map_err(|e| format!("invalid port '{p}': {e}"))?
+        } else if after.is_empty() {
+            443
+        } else {
+            return Err(format!("unexpected trailing characters '{after}'"));
+        };
+        (ipv6.to_string(), port)
+    } else if let Some((h, p)) = authority.rsplit_once(':') {
+        let port = p
+            .parse::<u16>()
+            .map_err(|e| format!("invalid port '{p}': {e}"))?;
+        (h.to_string(), port)
+    } else {
+        (authority.to_string(), 443)
+    };
+
+    if host.is_empty() {
+        return Err("empty host".to_string());
+    }
+
+    Ok(Endpoint {
+        host,
+        port,
+        path: path.to_string(),
+    })
+}
+
+pub fn decode_hex(s: &str) -> Result<Vec<u8>, String> {
+    let cleaned: Vec<u8> = s
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace() && *b != b':')
+        .collect();
+    if cleaned.len() % 2 != 0 {
+        return Err("hex string must have even length".to_string());
+    }
+    let mut out = Vec::with_capacity(cleaned.len() / 2);
+    for pair in cleaned.chunks_exact(2) {
+        let hi = hex_nibble(pair[0])?;
+        let lo = hex_nibble(pair[1])?;
+        out.push((hi << 4) | lo);
+    }
+    Ok(out)
+}
+
+fn hex_nibble(b: u8) -> Result<u8, String> {
+    match b {
+        b'0'..=b'9' => Ok(b - b'0'),
+        b'a'..=b'f' => Ok(b - b'a' + 10),
+        b'A'..=b'F' => Ok(b - b'A' + 10),
+        _ => Err(format!("invalid hex character '{}'", b as char)),
+    }
+}
+
+fn print_help() {
+    println!(
+        "\
+odoh-client {version} — Pure-Rust Oblivious DoH (RFC 9230) DNS forwarder for OpenWrt
+
+USAGE:
+    odoh-client [OPTIONS]
+
+UPSTREAMS (round-robin load balancing with automatic failover):
+    -u, --upstream <PROXY,TARGET>  Repeatable relay+target pair, e.g.:
+                                   https://relay.example.com/dns-query,odoh.cloudflare-dns.com
+                                   If omitted (and --proxy not set), defaults to 2 built-in pairs:
+                                     1) https://odoh-relay.edgecompute.app/dns-query,odoh.cloudflare-dns.com
+                                     2) https://odoh-relay.numa.rs/relay,odoh.cloudflare-dns.com
+    -p, --proxy <URL>              Legacy single-upstream proxy HTTPS URL
+    -t, --target-host <HOST>       Legacy single-upstream target host [default: odoh.cloudflare-dns.com]
+        --target-port <PORT>       Legacy single-upstream target port [default: 443]
+        --target-path <PATH>       Legacy single-upstream target query path [default: /dns-query]
+
+OPTIONS:
+    -l, --listen <ADDR:PORT>       Local UDP/TCP listen address (repeatable or comma-separated;
+                                   one thread per address) [default: 127.0.0.1:5650]
+        --target-config-path <P>   Target config path [default: /.well-known/odohconfigs]
+        --odoh-config-hex <HEX>    Static hex-encoded ObliviousDoHConfigs (single upstream only)
+    -b, --bootstrap <IP[:PORT],..> Bootstrap DNS server(s) for resolving proxy/target hostnames
+        --proxy-ip <IP>            Static IP override for proxy (single upstream only)
+        --target-ip <IP>           Static IP override for target (single upstream only)
+        --config-refresh <SECS>    ObliviousDoHConfigs refresh interval [default: 3600]
+        --timeout <MS>             Upstream HTTPS timeout in milliseconds [default: 5000]
+        --padding <BYTES>          Plaintext ODoH query padding bytes [default: 0]
+        --max-concurrency <N>      Max concurrent in-flight DNS queries [default: 64]
+    -v, --verbose                  Enable verbose logging to stderr
+    -h, --help                     Print help information
+    -V, --version                  Print version information
+",
+        version = env!("CARGO_PKG_VERSION")
+    );
+}

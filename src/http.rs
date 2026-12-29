@@ -1,0 +1,391 @@
+use std::io;
+use std::net::{IpAddr, SocketAddr};
+use std::time::Duration;
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::sync::Mutex;
+use tokio::time::timeout;
+use tokio_rustls::client::TlsStream;
+use tokio_rustls::TlsConnector;
+
+use crate::bootstrap::resolve_host;
+use crate::tls::server_name;
+
+const MAX_HEADER_BYTES: usize = 16 * 1024;
+const MAX_BODY_BYTES: usize = 128 * 1024;
+const MAX_IDLE_CONNS: usize = 4;
+
+pub struct HttpResponse {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+/// Minimal pure-Rust HTTPS/1.1 client with a small keep-alive connection pool.
+pub struct HttpsClient {
+    host: String,
+    port: u16,
+    override_ip: Option<IpAddr>,
+    bootstrap: Vec<SocketAddr>,
+    req_timeout: Duration,
+    connector: TlsConnector,
+    idle: Mutex<Vec<TlsStream<TcpStream>>>,
+}
+
+impl HttpsClient {
+    pub fn new(
+        host: String,
+        port: u16,
+        override_ip: Option<IpAddr>,
+        bootstrap: Vec<SocketAddr>,
+        req_timeout: Duration,
+        connector: TlsConnector,
+    ) -> Self {
+        Self {
+            host,
+            port,
+            override_ip,
+            bootstrap,
+            req_timeout,
+            connector,
+            idle: Mutex::new(Vec::with_capacity(MAX_IDLE_CONNS)),
+        }
+    }
+
+    pub async fn get(&self, path: &str, accept: &str) -> io::Result<HttpResponse> {
+        let req = self.format_request("GET", path, accept, None, None);
+        self.send_with_retry(&req).await
+    }
+
+    pub async fn post(
+        &self,
+        path: &str,
+        content_type: &str,
+        accept: &str,
+        body: &[u8],
+    ) -> io::Result<HttpResponse> {
+        let req = self.format_request("POST", path, accept, Some(content_type), Some(body));
+        self.send_with_retry(&req).await
+    }
+
+    fn format_request(
+        &self,
+        method: &str,
+        path: &str,
+        accept: &str,
+        content_type: Option<&str>,
+        body: Option<&[u8]>,
+    ) -> Vec<u8> {
+        let host_header = if self.port == 443 {
+            self.host.clone()
+        } else if self.host.contains(':') {
+            format!("[{}]:{}", self.host, self.port)
+        } else {
+            format!("{}:{}", self.host, self.port)
+        };
+
+        let mut head = format!(
+            "{method} {path} HTTP/1.1\r\n\
+             Host: {host_header}\r\n\
+             Accept: {accept}\r\n\
+             Connection: keep-alive\r\n"
+        );
+        if let Some(ct) = content_type {
+            head.push_str(&format!("Content-Type: {ct}\r\n"));
+        }
+        if let Some(b) = body {
+            head.push_str(&format!("Content-Length: {}\r\n", b.len()));
+        }
+        head.push_str("\r\n");
+
+        let mut out = head.into_bytes();
+        if let Some(b) = body {
+            out.extend_from_slice(b);
+        }
+        out
+    }
+
+    async fn send_with_retry(&self, req: &[u8]) -> io::Result<HttpResponse> {
+        // First try a pooled keep-alive connection if one is available.
+        let pooled = self.idle.lock().await.pop();
+        if let Some(mut stream) = pooled {
+            match timeout(self.req_timeout, exchange(&mut stream, req)).await {
+                Ok(Ok((resp, keep_alive))) => {
+                    if keep_alive {
+                        self.return_conn(stream).await;
+                    }
+                    return Ok(resp);
+                }
+                _ => {
+                    // Connection was stale or timed out; retry once on a fresh connection.
+                }
+            }
+        }
+
+        let mut stream = self.connect().await?;
+        let (resp, keep_alive) = timeout(self.req_timeout, exchange(&mut stream, req))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "HTTPS request timeout"))??;
+
+        if keep_alive {
+            self.return_conn(stream).await;
+        }
+        Ok(resp)
+    }
+
+    async fn connect(&self) -> io::Result<TlsStream<TcpStream>> {
+        let addr = resolve_host(
+            &self.host,
+            self.port,
+            self.override_ip,
+            &self.bootstrap,
+            self.req_timeout,
+        )
+        .await?;
+
+        let tcp = timeout(self.req_timeout, TcpStream::connect(addr))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "TCP connect timeout"))??;
+        let _ = tcp.set_nodelay(true);
+
+        let sni = server_name(&self.host)?;
+        timeout(self.req_timeout, self.connector.connect(sni, tcp))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "TLS handshake timeout"))?
+    }
+
+    async fn return_conn(&self, stream: TlsStream<TcpStream>) {
+        let mut pool = self.idle.lock().await;
+        if pool.len() < MAX_IDLE_CONNS {
+            pool.push(stream);
+        }
+    }
+}
+
+async fn exchange(
+    stream: &mut TlsStream<TcpStream>,
+    req: &[u8],
+) -> io::Result<(HttpResponse, bool)> {
+    stream.write_all(req).await?;
+    stream.flush().await?;
+
+    let mut buf = Vec::with_capacity(2048);
+    let mut tmp = [0u8; 2048];
+    let header_end = loop {
+        if let Some(idx) = find_header_end(&buf) {
+            break idx;
+        }
+        if buf.len() >= MAX_HEADER_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "HTTP response headers too large",
+            ));
+        }
+        let n = stream.read(&mut tmp).await?;
+        if n == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "connection closed before HTTP headers",
+            ));
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    };
+
+    let header_bytes = &buf[..header_end];
+    let header_str = std::str::from_utf8(header_bytes)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 HTTP headers"))?;
+
+    let mut lines = header_str.split("\r\n");
+    let status_line = lines.next().unwrap_or("");
+    let status = parse_status_code(status_line)?;
+    let is_http10 = status_line.starts_with("HTTP/1.0");
+
+    let mut content_length: Option<usize> = None;
+    let mut chunked = false;
+    let mut conn_close = is_http10;
+    let mut conn_keep_alive = false;
+
+    for line in lines {
+        if let Some((name, val)) = line.split_once(':') {
+            let name = name.trim();
+            let val = val.trim();
+            if name.eq_ignore_ascii_case("content-length") {
+                if let Ok(len) = val.parse::<usize>() {
+                    content_length = Some(len);
+                }
+            } else if name.eq_ignore_ascii_case("transfer-encoding") {
+                if val.to_ascii_lowercase().contains("chunked") {
+                    chunked = true;
+                }
+            } else if name.eq_ignore_ascii_case("connection") {
+                let lower = val.to_ascii_lowercase();
+                if lower.contains("close") {
+                    conn_close = true;
+                }
+                if lower.contains("keep-alive") {
+                    conn_keep_alive = true;
+                }
+            }
+        }
+    }
+
+    let mut body_buf = buf.split_off(header_end + 4);
+    let mut keep_alive = !conn_close && (conn_keep_alive || !is_http10);
+
+    let body = if chunked {
+        read_chunked_body(stream, &mut body_buf).await?
+    } else if let Some(len) = content_length {
+        if len > MAX_BODY_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "HTTP response body exceeds maximum size",
+            ));
+        }
+        while body_buf.len() < len {
+            let n = stream.read(&mut tmp).await?;
+            if n == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "truncated HTTP response body",
+                ));
+            }
+            body_buf.extend_from_slice(&tmp[..n]);
+        }
+        body_buf.truncate(len);
+        body_buf
+    } else {
+        // Read until EOF (not reusable).
+        keep_alive = false;
+        loop {
+            if body_buf.len() >= MAX_BODY_BYTES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "HTTP response body exceeds maximum size",
+                ));
+            }
+            let n = stream.read(&mut tmp).await?;
+            if n == 0 {
+                break;
+            }
+            body_buf.extend_from_slice(&tmp[..n]);
+        }
+        body_buf
+    };
+
+    Ok((HttpResponse { status, body }, keep_alive))
+}
+
+async fn read_chunked_body(
+    stream: &mut TlsStream<TcpStream>,
+    pending: &mut Vec<u8>,
+) -> io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut tmp = [0u8; 2048];
+
+    loop {
+        // Read until we have the chunk size line ending in CRLF.
+        let line_end = loop {
+            if let Some(pos) = find_crlf(pending) {
+                break pos;
+            }
+            let n = stream.read(&mut tmp).await?;
+            if n == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "truncated chunked encoding header",
+                ));
+            }
+            pending.extend_from_slice(&tmp[..n]);
+        };
+
+        let size_line = std::str::from_utf8(&pending[..line_end])
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid chunk size"))?;
+        let size_hex = size_line.split(';').next().unwrap_or("").trim();
+        let chunk_size = usize::from_str_radix(size_hex, 16)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid chunk size hex"))?;
+        pending.drain(..line_end + 2);
+
+        if chunk_size == 0 {
+            // Drain trailing CRLF (or optional empty trailer line).
+            while find_crlf(pending).is_none() {
+                let n = stream.read(&mut tmp).await?;
+                if n == 0 {
+                    break;
+                }
+                pending.extend_from_slice(&tmp[..n]);
+            }
+            break;
+        }
+
+        if out.len().saturating_add(chunk_size) > MAX_BODY_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "chunked HTTP response exceeds maximum size",
+            ));
+        }
+
+        let need = chunk_size + 2; // payload + trailing CRLF
+        while pending.len() < need {
+            let n = stream.read(&mut tmp).await?;
+            if n == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "truncated chunk payload",
+                ));
+            }
+            pending.extend_from_slice(&tmp[..n]);
+        }
+
+        out.extend_from_slice(&pending[..chunk_size]);
+        pending.drain(..need);
+    }
+
+    Ok(out)
+}
+
+fn find_header_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|w| w == b"\r\n\r\n")
+}
+
+fn find_crlf(buf: &[u8]) -> Option<usize> {
+    buf.windows(2).position(|w| w == b"\r\n")
+}
+
+fn parse_status_code(status_line: &str) -> io::Result<u16> {
+    let mut parts = status_line.split_whitespace();
+    let _version = parts.next().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidData, "missing HTTP version in status line")
+    })?;
+    let code_str = parts.next().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidData, "missing HTTP status code")
+    })?;
+    code_str
+        .parse::<u16>()
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid HTTP status code"))
+}
+
+/// Percent-encodes a URL query parameter value (RFC 3986 unreserved characters kept raw).
+pub fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => {
+                out.push('%');
+                out.push(hex_upper(b >> 4));
+                out.push(hex_upper(b & 0x0F));
+            }
+        }
+    }
+    out
+}
+
+fn hex_upper(n: u8) -> char {
+    match n {
+        0..=9 => (b'0' + n) as char,
+        10..=15 => (b'A' + (n - 10)) as char,
+        _ => unreachable!(),
+    }
+}

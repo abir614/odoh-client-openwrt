@@ -1,0 +1,22 @@
+# Common OpenWrt static musl cross-compilation targets.
+# Install a target with: rustup target add <target>
+# Build with: cargo build --release --target <target>
+
+# Because the default `tls-rustcrypto` feature is 100% pure Rust (no C/asm deps),
+# you typically only need the musl target installed. For MIPS/ARM targets where
+# LLVM/rust-lld needs a linker, uncomment the matching linker line below.
+
+# [target.aarch64-unknown-linux-musl]
+# linker = "aarch64-linux-musl-gcc"
+
+# [target.armv7-unknown-linux-musleabihf]
+# linker = "arm-linux-musleabihf-gcc"
+
+# [target.mipsel-unknown-linux-musl]
+# linker = "mipsel-linux-musl-gcc"
+
+# [target.mips-unknown-linux-musl]
+# linker = "mips-linux-musl-gcc"
+
+# [target.x86_64-unknown-linux-musl]
+# rustflags = ["-C", "target-feature=+crt-static"]
