@@ -24,10 +24,13 @@ pub async fn run_udp_server(
     let socket = Arc::new(UdpSocket::bind(listen).await?);
     eprintln!("[server] listening on udp://{listen}");
 
-    let mut buf = vec![0u8; MAX_UDP_QUERY];
+    let mut buf = vec![0u8; MAX_UDP_QUERY + 1];
     loop {
         let (len, peer) = socket.recv_from(&mut buf).await?;
-        if len < DNS_HEADER_LEN {
+        if len < DNS_HEADER_LEN || len > MAX_UDP_QUERY {
+            if verbose && len > MAX_UDP_QUERY {
+                eprintln!("[udp] oversized DNS datagram from {peer} dropped");
+            }
             continue;
         }
         let query = buf[..len].to_vec();
