@@ -12,7 +12,7 @@ A lightweight, **pure-Rust** [Oblivious DNS over HTTPS (ODoH / RFC 9230)](https:
 - **Minimal OpenWrt footprint**:
   - Single-threaded Tokio runtime (`current_thread`) for low RAM usage
   - Bounded in-flight DNS queries (default 16, maximum 256), TCP connections (maximum 16), UDP datagrams, HTTP headers/bodies, and idle TLS pools
-  - Custom lightweight HTTP/1.1 keep-alive client (`MAX_IDLE_CONNS = 4` per proxy, `0` for hourly config fetches, no heavy `reqwest`/`hyper` dependency tree)
+  - Custom lightweight HTTP/1.1 keep-alive client (`MAX_IDLE_CONNS = 2` per proxy, `0` for hourly config fetches, no heavy `reqwest`/`hyper` dependency tree)
   - Release profile tuned for pure-Rust crypto speed (`opt-level = 3`, LTO, `codegen-units = 1`, `panic = "abort"`, stripped)
 - **Explicit bootstrap DNS with a 5-min cache**:
   - Resolves only the relay and target endpoint hostnames over the configured bootstrap servers (`--bootstrap`), or uses static IP overrides (`--proxy-ip`, `--target-ip`).
@@ -65,7 +65,7 @@ odoh-client \
   --verbose
 ```
 
-For custom Worker targets (e.g. [cloudflare-worker/worker.js](cloudflare-worker/worker.js)), use relays that allow custom target hostnames such as `https://odoh-relay.numa.rs/relay` (documented no per-request logs) or `https://odoh-relay.sh2o.link/proxy`. (`odoh-relay.edgecompute.app` only allows hardcoded public ODoH targets.)
+For a custom Worker target, use the maintained encrypted-KV Worker and a relay that allows custom target hostnames, such as `https://odoh-relay.numa.rs/relay` (documented no per-request logs) or `https://odoh-relay.sh2o.link/proxy`. (`odoh-relay.edgecompute.app` only allows hardcoded public ODoH targets.)
 
 Legacy single-upstream flags (`--proxy` + `--target-host`) are still supported. Run `odoh-client --help` for all options.
 
@@ -106,4 +106,4 @@ Legacy single-upstream flags (`--proxy` + `--target-host`) are still supported. 
 - [src/http.rs](src/http.rs) — lightweight HTTP/1.1 keep-alive client with chunked decoding and 5-min bootstrap DNS cache
 - [src/odoh.rs](src/odoh.rs) — RFC 9230 ODoH config caching/refresh, block-aligned query padding, encryption/decryption
 - [src/server.rs](src/server.rs) — local UDP & TCP DNS listeners with concurrency limiting, 30s TCP idle timeout, and `SERVFAIL` fallback
-- [cloudflare-worker/worker.js](cloudflare-worker/worker.js) — AmarDNS Cloudflare Worker supporting both DoH (RFC 8484) and ODoH target (RFC 9230)
+- [cloudflare-worker/worker.js](cloudflare-worker/worker.js) — deprecated legacy Worker retained for historical reference; do not deploy
