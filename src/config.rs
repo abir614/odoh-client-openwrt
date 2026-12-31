@@ -300,7 +300,10 @@ impl Config {
         // Default to 1 local listener thread (127.0.0.1:5650).
         if cfg.listen.is_empty() {
             for addr in DEFAULT_LISTEN {
-                cfg.listen.push(addr.parse().unwrap());
+                let socket_addr = addr
+                    .parse::<SocketAddr>()
+                    .map_err(|e| format!("invalid built-in listener address '{addr}': {e}"))?;
+                cfg.listen.push(socket_addr);
             }
         }
 
