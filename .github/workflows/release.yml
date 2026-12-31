@@ -261,6 +261,12 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          cp release-assets/Cargo.lock Cargo.lock
+          git add Cargo.lock
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: commit validated Cargo.lock"
+            git push origin HEAD:main
+          fi
           git tag "$VERSION"
           git push origin "$VERSION"
 
