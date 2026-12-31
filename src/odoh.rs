@@ -269,11 +269,8 @@ impl UpstreamClient {
             .map_err(|e| QueryError::RefreshNeeded(format!("ODoH decrypt_response failed: {e}")))?;
 
         let dns_response = resp_dec.into_msg().to_vec();
-        if !(12..=u16::MAX as usize).contains(&dns_response.len()) {
-            return Err(QueryError::Fatal(
-                "decrypted DNS response has an invalid length".to_string(),
-            ));
-        }
+        validate_dns_response(dns_query, &dns_response)
+            .map_err(|e| QueryError::Fatal(format!("invalid decrypted DNS response: {e}")))?;
         Ok(dns_response)
     }
 
@@ -371,6 +368,30 @@ impl UpstreamClient {
     }
 }
 
+fn validate_dns_response(query: &[u8], response: &[u8]) -> io::Result<()> {
+    if query.len() < 12 || !(12..=u16::MAX as usize).contains(&response.len()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "DNS message length is invalid",
+        ));
+    }
+    if response[..2] != query[..2] {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "DNS transaction ID does not match the query",
+        ));
+    }
+    let query_flags = u16::from_be_bytes([query[2], query[3]]);
+    let response_flags = u16::from_be_bytes([response[2], response[3]]);
+    if response_flags & 0x8000 == 0 || (response_flags & 0x7800) != (query_flags & 0x7800) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "DNS response QR/opcode flags are invalid",
+        ));
+    }
+    Ok(())
+}
+
 fn stale_config_limit(config_refresh: Duration) -> Duration {
     config_refresh.saturating_mul(2).min(MAX_STALE_CONFIG_AGE)
 }
@@ -465,5 +486,18 @@ mod tests {
             stale_config_limit(Duration::from_secs(7 * 24 * 60 * 60)),
             MAX_STALE_CONFIG_AGE
         );
+    }
+
+    #[test]
+    fn validates_decrypted_dns_response_identity_and_flags() {
+        let query = [0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
+        let mut response = [0x12, 0x34, 0x81, 0x80, 0, 1, 0, 0, 0, 0, 0, 0];
+        assert!(validate_dns_response(&query, &response).is_ok());
+
+        response[1] = 0x35;
+        assert!(validate_dns_response(&query, &response).is_err());
+        response[1] = 0x34;
+        response[2] = 0x01;
+        assert!(validate_dns_response(&query, &response).is_err());
     }
 }
