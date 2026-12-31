@@ -365,14 +365,30 @@ fn extract_binary(archive: &Path, member: &str, destination: &Path) -> Result<()
         .create_new(true)
         .open(destination)
         .map_err(|e| format!("cannot create staged executable: {e}"))?;
-    let status = Command::new("tar")
+    let mut child = Command::new("tar")
         .arg("-xOzf")
         .arg(archive)
         .arg(member)
-        .stdout(Stdio::from(output))
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .status()
+        .spawn()
         .map_err(|e| format!("tar is required to unpack the update: {e}"))?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "cannot capture tar output".to_string())?;
+    let mut output = output;
+    let copied = io::copy(&mut stdout.by_ref().take(MAX_BINARY_BYTES + 1), &mut output)
+        .map_err(|e| format!("cannot extract staged executable: {e}"))?;
+    if copied > MAX_BINARY_BYTES {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = fs::remove_file(destination);
+        return Err("extracted executable exceeds the maximum allowed size".to_string());
+    }
+    output.sync_all().map_err(|e| format!("cannot sync staged executable: {e}"))?;
+    drop(stdout);
+    let status = child.wait().map_err(|e| format!("cannot wait for tar: {e}"))?;
     if !status.success() {
         let _ = fs::remove_file(destination);
         return Err("archive does not contain the expected executable".to_string());
