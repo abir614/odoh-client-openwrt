@@ -87,6 +87,14 @@ fn update() -> Result<(), String> {
         ));
     }
 
+    let current_hash = sha256_file(&executable)?;
+    if compare_versions(current_version, &manifest.version)? == std::cmp::Ordering::Equal
+        && constant_time_hex_eq(&current_hash, &manifest.sha256)
+    {
+        println!("[odoh-client] already up to date (v{current_version}, {arch})");
+        return Ok(());
+    }
+
     let archive = downloads.path().join(&manifest.asset);
     let download_url = format!(
         "https://github.com/{OWNER}/{REPO}/releases/download/{}/{}",
@@ -99,14 +107,6 @@ fn update() -> Result<(), String> {
     let actual_hash = sha256_file(&archive)?;
     if !constant_time_hex_eq(&actual_hash, &manifest.sha256) {
         return Err("downloaded archive SHA-256 does not match the published manifest; refusing installation".to_string());
-    }
-
-    let current_hash = sha256_file(&executable)?;
-    if compare_versions(current_version, &manifest.version)? == std::cmp::Ordering::Equal
-        && constant_time_hex_eq(&current_hash, &manifest.sha256)
-    {
-        println!("[odoh-client] already up to date (v{current_version}, {arch})");
-        return Ok(());
     }
 
     let parent = executable
