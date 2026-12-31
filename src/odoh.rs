@@ -6,7 +6,7 @@ use odoh_rs::{
     compose, decrypt_response, encrypt_query, parse, ObliviousDoHConfigContents,
     ObliviousDoHConfigs, ObliviousDoHMessage, ObliviousDoHMessagePlaintext,
 };
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
 use crate::config::{Config, Upstream};
 use crate::http::{percent_encode, HttpsClient};
@@ -32,6 +32,7 @@ struct UpstreamClient {
     padding: usize,
     verbose: bool,
     cached: RwLock<Option<CachedConfig>>,
+    refresh_attempt: Mutex<Option<Instant>>,
     /// Monotonic seconds (relative to `OdohClient::started_at`) until which this upstream is skipped.
     /// Uses `AtomicU32` (not `AtomicU64`) so 32-bit MIPS (`ath79` / `ramips`) compiles cleanly.
     unhealthy_until_secs: AtomicU32,
@@ -194,6 +195,7 @@ impl UpstreamClient {
             padding: cfg.padding,
             verbose: cfg.verbose,
             cached: RwLock::new(None),
+            refresh_attempt: Mutex::new(None),
             unhealthy_until_secs: AtomicU32::new(0),
         }
     }
@@ -270,23 +272,37 @@ impl UpstreamClient {
         {
             let guard = self.cached.read().await;
             if let Some(entry) = guard.as_ref() {
-                let age = entry.fetched_at.elapsed();
-                if (!force_refresh && age < self.config_refresh)
-                    || (force_refresh && age < MIN_REFRESH_BACKOFF)
-                {
+                if !force_refresh && entry.fetched_at.elapsed() < self.config_refresh {
                     return Ok(entry.contents.clone());
                 }
             }
         }
 
+        // Serialize refreshes. The retry timer tracks failed/forced refresh attempts,
+        // not the age of the last successful key; this avoids hammering the target
+        // when it is unavailable while still allowing an immediate first forced refresh.
         let mut guard = self.cached.write().await;
         if let Some(entry) = guard.as_ref() {
-            let age = entry.fetched_at.elapsed();
-            if (!force_refresh && age < self.config_refresh)
-                || (force_refresh && age < MIN_REFRESH_BACKOFF)
-            {
+            if !force_refresh && entry.fetched_at.elapsed() < self.config_refresh {
                 return Ok(entry.contents.clone());
             }
+        }
+
+        {
+            let mut last_attempt = self.refresh_attempt.lock().await;
+            if last_attempt
+                .as_ref()
+                .is_some_and(|at| at.elapsed() < MIN_REFRESH_BACKOFF)
+            {
+                if let Some(entry) = guard.as_ref() {
+                    return Ok(entry.contents.clone());
+                }
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "ODoH config refresh is in backoff and no cached config is available",
+                ));
+            }
+            *last_attempt = Some(Instant::now());
         }
 
         match self.fetch_remote_config().await {
@@ -302,10 +318,12 @@ impl UpstreamClient {
             }
             Err(e) => {
                 if let Some(entry) = guard.as_ref() {
-                    eprintln!(
-                        "[odoh] {} config refresh failed ({e}), keeping previous config",
-                        self.label
-                    );
+                    if self.verbose {
+                        eprintln!(
+                            "[odoh] {} config refresh failed ({e}), retaining last known config",
+                            self.label
+                        );
+                    }
                     Ok(entry.contents.clone())
                 } else {
                     Err(e)
