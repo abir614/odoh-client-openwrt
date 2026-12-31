@@ -148,21 +148,22 @@ fn update() -> Result<(), String> {
     let restart = Command::new("/etc/init.d/odoh-client")
         .arg("restart")
         .status();
+    let service_started = matches!(restart, Ok(status) if status.success())
+        && wait_for_service(&executable, Duration::from_secs(8));
 
-    match restart {
-        Ok(status) if status.success() => {
-            println!(
-                "[odoh-client] update successful: v{} ({arch}); previous binary retained at {}",
-                manifest.version,
-                backup.display()
-            );
-            Ok(())
-        }
-        result => {
-            let detail = match result {
-                Ok(status) => format!("service restart exited with {status}"),
-                Err(error) => format!("could not restart service: {error}"),
-            };
+    if service_started {
+        println!(
+            "[odoh-client] update successful: v{} ({arch}); previous binary retained at {}",
+            manifest.version,
+            backup.display()
+        );
+        Ok(())
+    } else {
+        let detail = match restart {
+            Ok(status) if !status.success() => format!("service restart exited with {status}"),
+            Err(error) => format!("could not restart service: {error}"),
+            _ => "service did not appear in /proc after restart".to_string(),
+        };
             let failed = parent.join(format!(".odoh-client.failed-{pid}"));
             let _ = fs::rename(&executable, &failed);
             if let Err(rollback_error) = fs::rename(&backup, &executable) {
@@ -449,6 +450,28 @@ fn set_executable_permissions(path: &Path) -> Result<(), String> {
             .map_err(|e| format!("cannot set executable permissions: {e}"))?;
     }
     Ok(())
+}
+
+fn wait_for_service(executable: &Path, timeout: Duration) -> bool {
+    let started = Instant::now();
+    while started.elapsed() < timeout {
+        if let Ok(entries) = fs::read_dir("/proc") {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let Some(pid) = name.to_str().and_then(|value| value.parse::<u32>().ok()) else {
+                    continue;
+                };
+                if pid == std::process::id() {
+                    continue;
+                }
+                if fs::read_link(entry.path().join("exe")).ok().as_deref() == Some(executable) {
+                    return true;
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+    false
 }
 
 fn sync_parent(parent: &Path) {
