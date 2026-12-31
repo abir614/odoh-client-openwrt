@@ -1,12 +1,8 @@
 name: Build and Release (OpenWrt)
 
 on:
-  push:
-    branches:
-      - main
-    paths-ignore:
-      - "README.md"
-      - ".gitignore"
+  # Releases are intentionally manual. Ordinary pushes and PR merges must never
+  # create tags or publish binaries as a side effect.
   workflow_dispatch:
     inputs:
       bump:
@@ -20,7 +16,11 @@ on:
           - major
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: odoh-client-release
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -68,9 +68,37 @@ jobs:
           echo "Next tag:   $NEXT"
           echo "version=$NEXT" >> "$GITHUB_OUTPUT"
 
+  test:
+    name: Format, lint, and test
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Test RustCrypto TLS backend
+        run: cargo test --all-targets
+
+      - name: Test ring TLS backend
+        run: cargo test --all-targets --no-default-features --features tls-ring
+
+      - name: Run Clippy (RustCrypto)
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run Clippy (ring)
+        run: cargo clippy --all-targets --no-default-features --features tls-ring -- -D warnings
+
   build:
     name: Build (${{ matrix.target }})
-    needs: version
+    needs: [version, test]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -79,27 +107,32 @@ jobs:
           # Tier 2 musl targets (stable Rust)
           - target: x86_64-unknown-linux-musl
             toolchain: stable
+            tls_features: tls-ring
             extra_args: ""
             use_cross: false
             arch_label: x86_64
           - target: aarch64-unknown-linux-musl
             toolchain: stable
+            tls_features: tls-ring
             extra_args: ""
             use_cross: true
             arch_label: aarch64
           - target: armv7-unknown-linux-musleabihf
             toolchain: stable
+            tls_features: tls-ring
             extra_args: ""
             use_cross: true
             arch_label: armv7
           # Tier 3 MIPS musl targets (nightly + build-std, common on OpenWrt ramips/ath79)
           - target: mipsel-unknown-linux-musl
             toolchain: nightly
+            tls_features: tls-rustcrypto
             extra_args: "-Z build-std=std,panic_abort"
             use_cross: true
             arch_label: mipsel
           - target: mips-unknown-linux-musl
             toolchain: nightly
+            tls_features: tls-rustcrypto
             extra_args: "-Z build-std=std,panic_abort"
             use_cross: true
             arch_label: mips
@@ -136,11 +169,11 @@ jobs:
 
       - name: Build release binary (native)
         if: matrix.use_cross == false
-        run: cargo build --release --target ${{ matrix.target }} ${{ matrix.extra_args }}
+        run: cargo build --release --target ${{ matrix.target }} --no-default-features --features ${{ matrix.tls_features }} ${{ matrix.extra_args }}
 
       - name: Build release binary (cross)
         if: matrix.use_cross == true
-        run: cross build --release --target ${{ matrix.target }} ${{ matrix.extra_args }}
+        run: cross build --release --target ${{ matrix.target }} --no-default-features --features ${{ matrix.tls_features }} ${{ matrix.extra_args }}
 
       - name: Package release archive
         env:
@@ -167,8 +200,10 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: [version, build]
+    needs: [version, test, build]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
