@@ -570,4 +570,12 @@ mod tests {
         assert_eq!(find_crlf(b"line\r\nrest"), Some(4));
         assert_eq!(find_crlf(b"line\r"), None);
     }
+
+    #[test]
+    fn rejects_unsupported_http_versions_and_status_codes() {
+        assert!(parse_status_code("HTTP/2 200").is_err());
+        assert!(parse_status_code("HTTP/1.1 99").is_err());
+        assert!(parse_status_code("HTTP/1.1 600").is_err());
+        assert_eq!(parse_status_code("HTTP/1.1 200 OK").unwrap(), 200);
+    }
 }
