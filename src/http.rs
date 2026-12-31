@@ -435,7 +435,7 @@ fn try_decode_chunked(input: &[u8]) -> io::Result<Option<(Vec<u8>, usize)>> {
         if input.len() - pos < required {
             return Ok(None);
         }
-        if &input[pos + chunk_size..pos + chunk_size + 2] != b"\\r\\n" {
+        if &input[pos + chunk_size..pos + chunk_size + 2] != b"\r\n" {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "missing CRLF after chunk payload",
@@ -506,7 +506,7 @@ mod tests {
 
     #[test]
     fn chunked_body_consumes_all_trailers() {
-        let wire = b"4\\r\\nWiki\\r\\n5\\r\\npedia\\r\\n0\\r\\nX-Test: ok\\r\\n\\r\\n";
+        let wire = b"4\r\nWiki\r\n5\r\npedia\r\n0\r\nX-Test: ok\r\n\r\n";
         let (body, consumed) = try_decode_chunked(wire).unwrap().unwrap();
         assert_eq!(body, b"Wikipedia");
         assert_eq!(consumed, wire.len());
@@ -514,18 +514,18 @@ mod tests {
 
     #[test]
     fn incomplete_trailer_is_not_treated_as_complete() {
-        assert!(try_decode_chunked(b"1\\r\\nx\\r\\n0\\r\\nX-Test:").unwrap().is_none());
+        assert!(try_decode_chunked(b"1\r\nx\r\n0\r\nX-Test:").unwrap().is_none());
     }
 
     #[test]
     fn chunk_payload_requires_crlf() {
-        let err = try_decode_chunked(b"1\\r\\nx!!0\\r\\n\\r\\n").unwrap_err();
+        let err = try_decode_chunked(b"1\r\nx!!0\r\n\r\n").unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]
     fn extra_bytes_are_detectable_after_chunked_body() {
-        let wire = b"0\\r\\n\\r\\nextra";
+        let wire = b"0\r\n\r\nextra";
         let (_, consumed) = try_decode_chunked(wire).unwrap().unwrap();
         assert!(consumed < wire.len());
     }
