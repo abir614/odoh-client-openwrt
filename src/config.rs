@@ -46,6 +46,11 @@ const MAX_LISTENERS: usize = 4;
 const MAX_UPSTREAMS: usize = 8;
 const MAX_CONCURRENCY: usize = 256;
 const MAX_PADDING: usize = 4096;
+const MAX_BOOTSTRAP_SERVERS: usize = 8;
+const MAX_STATIC_CONFIG_BYTES: usize = 128 * 1024;
+const MAX_CONFIG_REFRESH_SECS: u64 = 7 * 24 * 60 * 60;
+const MAX_TIMEOUT_MS: u64 = 60_000;
+const MAX_REQUEST_PATH_BYTES: usize = 2048;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -187,6 +192,9 @@ impl Config {
                 }
                 "--odoh-config-hex" => {
                     let v = need_val()?;
+                    if v.len() > MAX_STATIC_CONFIG_BYTES.saturating_mul(2) {
+                        return Err("--odoh-config-hex exceeds the maximum encoded size".to_string());
+                    }
                     cfg.odoh_config_hex = Some(
                         decode_hex(&v)
                             .map_err(|e| format!("invalid --odoh-config-hex: {e}"))?,
@@ -228,6 +236,11 @@ impl Config {
                     let secs: u64 = v
                         .parse()
                         .map_err(|e| format!("invalid --config-refresh '{v}': {e}"))?;
+                    if secs > MAX_CONFIG_REFRESH_SECS {
+                        return Err(format!(
+                            "--config-refresh must not exceed {MAX_CONFIG_REFRESH_SECS} seconds"
+                        ));
+                    }
                     cfg.config_refresh = Duration::from_secs(secs.max(30));
                 }
                 "--timeout" => {
@@ -235,6 +248,9 @@ impl Config {
                     let ms: u64 = v
                         .parse()
                         .map_err(|e| format!("invalid --timeout '{v}': {e}"))?;
+                    if ms > MAX_TIMEOUT_MS {
+                        return Err(format!("--timeout must not exceed {MAX_TIMEOUT_MS} ms"));
+                    }
                     cfg.timeout = Duration::from_millis(ms.max(250));
                 }
                 "--padding" => {
@@ -315,6 +331,12 @@ impl Config {
             return Err("configured HTTP endpoint paths must be absolute visible-ASCII paths without query strings or fragments".to_string());
         }
 
+        if cfg.bootstrap.len() > MAX_BOOTSTRAP_SERVERS {
+            return Err(format!(
+                "at most {MAX_BOOTSTRAP_SERVERS} bootstrap DNS servers may be configured"
+            ));
+        }
+
         if cfg.listen.len() > MAX_LISTENERS {
             return Err(format!("at most {MAX_LISTENERS} listeners may be configured"));
         }
@@ -362,7 +384,8 @@ fn parse_upstream(raw: &str, target_config_path: &str) -> Result<Upstream, Strin
 }
 
 fn valid_request_path(path: &str) -> bool {
-    path.starts_with('/')
+    path.len() <= MAX_REQUEST_PATH_BYTES
+        && path.starts_with('/')
         && path
             .bytes()
             .all(|b| (0x21..=0x7e).contains(&b) && b != b'?' && b != b'#')
@@ -405,7 +428,8 @@ pub fn parse_https_url(raw: &str) -> Result<Endpoint, String> {
     if path.contains('?') || path.contains('#') {
         return Err("URL query strings and fragments are not supported in endpoint paths".to_string());
     }
-    if !path.starts_with('/')
+    if path.len() > MAX_REQUEST_PATH_BYTES
+        || !path.starts_with('/')
         || !path.bytes().all(|b| (0x21..=0x7e).contains(&b))
     {
         return Err("endpoint path must be an absolute visible-ASCII path".to_string());
