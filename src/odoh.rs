@@ -257,11 +257,22 @@ impl UpstreamClient {
         let mut slice = resp.body.as_slice();
         let resp_enc: ObliviousDoHMessage = parse(&mut slice)
             .map_err(|e| QueryError::Fatal(format!("ODoH parse response failed: {e}")))?;
+        if !slice.is_empty() {
+            return Err(QueryError::Fatal(
+                "ODoH response contains trailing bytes".to_string(),
+            ));
+        }
 
         let resp_dec = decrypt_response(&query_plaintext, &resp_enc, cli_secret)
             .map_err(|e| QueryError::RefreshNeeded(format!("ODoH decrypt_response failed: {e}")))?;
 
-        Ok(resp_dec.into_msg().to_vec())
+        let dns_response = resp_dec.into_msg().to_vec();
+        if !(12..=u16::MAX as usize).contains(&dns_response.len()) {
+            return Err(QueryError::Fatal(
+                "decrypted DNS response has an invalid length".to_string(),
+            ));
+        }
+        Ok(dns_response)
     }
 
     async fn get_config(&self, force_refresh: bool) -> io::Result<ObliviousDoHConfigContents> {
@@ -377,6 +388,12 @@ fn parse_odoh_config(bytes: &[u8]) -> io::Result<ObliviousDoHConfigContents> {
             format!("invalid ObliviousDoHConfigs: {e}"),
         )
     })?;
+    if !slice.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "ObliviousDoHConfigs contains trailing bytes",
+        ));
+    }
 
     configs
         .into_iter()
