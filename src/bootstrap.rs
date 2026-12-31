@@ -254,10 +254,10 @@ fn decode_dns_name(pkt: &[u8], start: usize) -> io::Result<(String, usize)> {
                 ));
             }
             let target = (((len & 0x3f) as usize) << 8) | pkt[pos + 1] as usize;
-            if target >= pkt.len() {
+            if target >= pos || target >= pkt.len() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "DNS compression pointer out of bounds",
+                    "DNS compression pointer is not a valid backward reference",
                 ));
             }
             if consumed.is_none() {
