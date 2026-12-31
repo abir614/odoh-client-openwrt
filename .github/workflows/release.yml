@@ -84,11 +84,17 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      - name: Run tests
+      - name: Test RustCrypto TLS backend
         run: cargo test --all-targets
 
-      - name: Run Clippy
+      - name: Test ring TLS backend
+        run: cargo test --all-targets --no-default-features --features tls-ring
+
+      - name: Run Clippy (RustCrypto)
         run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run Clippy (ring)
+        run: cargo clippy --all-targets --no-default-features --features tls-ring -- -D warnings
 
   build:
     name: Build (${{ matrix.target }})
