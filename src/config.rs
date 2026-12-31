@@ -42,6 +42,11 @@ pub const DEFAULT_UPSTREAMS: &[(&str, &str)] = &[
 /// Default local listen address (one dedicated thread per address; add more with `--listen`).
 pub const DEFAULT_LISTEN: &[&str] = &["127.0.0.1:5650"];
 
+const MAX_LISTENERS: usize = 4;
+const MAX_UPSTREAMS: usize = 8;
+const MAX_CONCURRENCY: usize = 256;
+const MAX_PADDING: usize = 4096;
+
 #[derive(Debug, Clone)]
 pub struct Config {
     /// Local addresses to listen on for UDP and TCP DNS queries (one thread per address).
@@ -74,7 +79,7 @@ impl Default for Config {
             config_refresh: Duration::from_secs(3600),
             timeout: Duration::from_secs(5),
             padding: 128,
-            max_concurrency: 64,
+            max_concurrency: 16,
             verbose: false,
         }
     }
@@ -234,16 +239,25 @@ impl Config {
                 }
                 "--padding" => {
                     let v = need_val()?;
-                    cfg.padding = v
+                    let padding: usize = v
                         .parse()
                         .map_err(|e| format!("invalid --padding '{v}': {e}"))?;
+                    if padding > MAX_PADDING {
+                        return Err(format!("--padding must be between 0 and {MAX_PADDING}"));
+                    }
+                    cfg.padding = padding;
                 }
                 "--max-concurrency" => {
                     let v = need_val()?;
                     let n: usize = v
                         .parse()
                         .map_err(|e| format!("invalid --max-concurrency '{v}': {e}"))?;
-                    cfg.max_concurrency = n.max(1);
+                    if !(1..=MAX_CONCURRENCY).contains(&n) {
+                        return Err(format!(
+                            "--max-concurrency must be between 1 and {MAX_CONCURRENCY}"
+                        ));
+                    }
+                    cfg.max_concurrency = n;
                 }
                 _ => {
                     return Err(format!("unknown argument '{arg}' (try --help)"));
@@ -289,6 +303,13 @@ impl Config {
                     target_ip: None,
                 });
             }
+        }
+
+        if cfg.listen.len() > MAX_LISTENERS {
+            return Err(format!("at most {MAX_LISTENERS} listeners may be configured"));
+        }
+        if cfg.upstreams.len() > MAX_UPSTREAMS {
+            return Err(format!("at most {MAX_UPSTREAMS} upstreams may be configured"));
         }
 
         // If static IP overrides were provided with a single upstream, apply them.
@@ -452,8 +473,8 @@ OPTIONS:
         --target-ip <IP>           Static IP override for target (single upstream only)
         --config-refresh <SECS>    ObliviousDoHConfigs refresh interval [default: 3600]
         --timeout <MS>             Upstream HTTPS timeout in milliseconds [default: 5000]
-        --padding <BYTES>          Block-aligned ODoH query padding bytes (0 = off) [default: 128]
-        --max-concurrency <N>      Max concurrent in-flight DNS queries [default: 64]
+        --padding <BYTES>          Block-aligned ODoH query padding (0 = off, max 4096) [default: 128]
+        --max-concurrency <N>      Max concurrent DNS queries (1..=256) [default: 16]
     -v, --verbose                  Enable verbose logging to stderr
     -h, --help                     Print help information
     -V, --version                  Print version information
