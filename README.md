@@ -117,7 +117,7 @@ The updater:
 - Rejects downgrades, unexpected archive names, wrong ELF architectures, and unverified downloads.
 - Stages the new binary on the same filesystem, atomically replaces `/usr/sbin/odoh-client`, retains the previous binary at `/usr/sbin/.odoh-client.previous`, and restarts the procd service. If restart fails, it restores the previous binary.
 
-The updater requires OpenWrt's `uclient-fetch` (with certificate validation), `tar`, and `sha256sum`. It deliberately fails closed if the verified HTTPS fetch utility is unavailable; it does not fall back to a downloader with uncertain certificate handling. Run it from the installed `/usr/sbin/odoh-client` binary as root; it intentionally refuses to replace binaries from arbitrary paths.
+The updater requires OpenWrt's `uclient-fetch` (with certificate validation), `ca-bundle`, `tar`, and `sha256sum`. The package template declares `uclient-fetch` and `ca-bundle` as dependencies. For a manual installation, install them if missing with `opkg update && opkg install uclient-fetch ca-bundle`. It deliberately fails closed if the verified HTTPS fetch utility is unavailable; it does not fall back to a downloader with uncertain certificate handling. Run it from the installed `/usr/sbin/odoh-client` binary as root; it intentionally refuses to replace binaries from arbitrary paths.
 
 **Version policy:** routine fixes rebuild and replace the assets attached to the existing `v0.1.5` release. They do not create a new version or tag. The manual release workflow offers only a maintenance rebuild or a new major version. The updater can therefore install a same-version maintenance binary when its digest differs, without treating it as a downgrade.
 
