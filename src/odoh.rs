@@ -14,6 +14,7 @@ use crate::tls::build_tls_connector;
 
 const ODOH_CONTENT_TYPE: &str = "application/oblivious-dns-message";
 const MIN_REFRESH_BACKOFF: Duration = Duration::from_secs(30);
+const MAX_STALE_CONFIG_AGE: Duration = Duration::from_secs(6 * 60 * 60);
 const UNHEALTHY_COOLDOWN_SECS: u32 = 15;
 
 struct CachedConfig {
@@ -276,6 +277,10 @@ impl UpstreamClient {
         Ok(dns_response)
     }
 
+    fn stale_config_limit(&self) -> Duration {
+        self.config_refresh.saturating_mul(2).min(MAX_STALE_CONFIG_AGE)
+    }
+
     async fn get_config(&self, force_refresh: bool) -> io::Result<ObliviousDoHConfigContents> {
         if let Some(static_cfg) = &self.static_config {
             return Ok(static_cfg.clone());
@@ -307,11 +312,13 @@ impl UpstreamClient {
                 .is_some_and(|at| at.elapsed() < MIN_REFRESH_BACKOFF)
             {
                 if let Some(entry) = guard.as_ref() {
-                    return Ok(entry.contents.clone());
+                    if entry.fetched_at.elapsed() <= self.stale_config_limit() {
+                        return Ok(entry.contents.clone());
+                    }
                 }
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
-                    "ODoH config refresh is in backoff and no cached config is available",
+                    "ODoH config refresh is in backoff and no usable cached config is available",
                 ));
             }
             *last_attempt = Some(Instant::now());
@@ -330,16 +337,17 @@ impl UpstreamClient {
             }
             Err(e) => {
                 if let Some(entry) = guard.as_ref() {
-                    if self.verbose {
-                        eprintln!(
-                            "[odoh] {} config refresh failed ({e}), retaining last known config",
-                            self.label
-                        );
+                    if entry.fetched_at.elapsed() <= self.stale_config_limit() {
+                        if self.verbose {
+                            eprintln!(
+                                "[odoh] {} config refresh failed ({e}), retaining last known config",
+                                self.label
+                            );
+                        }
+                        return Ok(entry.contents.clone());
                     }
-                    Ok(entry.contents.clone())
-                } else {
-                    Err(e)
                 }
+                Err(e)
             }
         }
     }
