@@ -101,27 +101,32 @@ jobs:
           # Tier 2 musl targets (stable Rust)
           - target: x86_64-unknown-linux-musl
             toolchain: stable
+            tls_features: tls-ring
             extra_args: ""
             use_cross: false
             arch_label: x86_64
           - target: aarch64-unknown-linux-musl
             toolchain: stable
+            tls_features: tls-ring
             extra_args: ""
             use_cross: true
             arch_label: aarch64
           - target: armv7-unknown-linux-musleabihf
             toolchain: stable
+            tls_features: tls-ring
             extra_args: ""
             use_cross: true
             arch_label: armv7
           # Tier 3 MIPS musl targets (nightly + build-std, common on OpenWrt ramips/ath79)
           - target: mipsel-unknown-linux-musl
             toolchain: nightly
+            tls_features: tls-rustcrypto
             extra_args: "-Z build-std=std,panic_abort"
             use_cross: true
             arch_label: mipsel
           - target: mips-unknown-linux-musl
             toolchain: nightly
+            tls_features: tls-rustcrypto
             extra_args: "-Z build-std=std,panic_abort"
             use_cross: true
             arch_label: mips
@@ -158,11 +163,11 @@ jobs:
 
       - name: Build release binary (native)
         if: matrix.use_cross == false
-        run: cargo build --release --target ${{ matrix.target }} ${{ matrix.extra_args }}
+        run: cargo build --release --target ${{ matrix.target }} --no-default-features --features ${{ matrix.tls_features }} ${{ matrix.extra_args }}
 
       - name: Build release binary (cross)
         if: matrix.use_cross == true
-        run: cross build --release --target ${{ matrix.target }} ${{ matrix.extra_args }}
+        run: cross build --release --target ${{ matrix.target }} --no-default-features --features ${{ matrix.tls_features }} ${{ matrix.extra_args }}
 
       - name: Package release archive
         env:
