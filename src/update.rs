@@ -289,23 +289,19 @@ fn fetch_url(url: &str, destination: &Path) -> Result<(), String> {
         return Err("refusing non-HTTPS update URL".to_string());
     }
     let _ = fs::remove_file(destination);
-
-    let mut command = match Command::new("uclient-fetch")
+    let mut command = Command::new("uclient-fetch")
         .arg("-T").arg("30").arg("-O").arg(destination).arg(url)
         .stdout(Stdio::null()).stderr(Stdio::null()).spawn()
-    {
-        Ok(child) => child,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return fetch_with_wget(url, destination);
-        }
-        Err(error) => return Err(format!("cannot start uclient-fetch: {error}")),
-    };
+        .map_err(|e| format!("OpenWrt uclient-fetch is required for verified HTTPS updates: {e}"))?;
 
     let started = Instant::now();
     loop {
         match command.try_wait() {
             Ok(Some(status)) if status.success() => return Ok(()),
-            Ok(Some(_)) => return Err("uclient-fetch failed; refusing an unverified fallback".to_string()),
+            Ok(Some(_)) => {
+                let _ = fs::remove_file(destination);
+                return Err("uclient-fetch failed; no insecure downloader fallback is attempted".to_string());
+            }
             Ok(None) => {
                 if started.elapsed() > MAX_DOWNLOAD_TIME
                     || fs::metadata(destination).map(|m| m.len() > MAX_ARCHIVE_BYTES.max(MAX_MANIFEST_BYTES)).unwrap_or(false)
@@ -322,37 +318,6 @@ fn fetch_url(url: &str, destination: &Path) -> Result<(), String> {
                 let _ = command.wait();
                 let _ = fs::remove_file(destination);
                 return Err(format!("cannot monitor uclient-fetch: {error}"));
-            }
-        }
-    }
-}
-
-fn fetch_with_wget(url: &str, destination: &Path) -> Result<(), String> {
-    let mut command = Command::new("wget")
-        .arg("-T").arg("30").arg("-O").arg(destination).arg(url)
-        .stdout(Stdio::null()).stderr(Stdio::null()).spawn()
-        .map_err(|e| format!("uclient-fetch is unavailable and wget could not start: {e}"))?;
-    let started = Instant::now();
-    loop {
-        match command.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok(()),
-            Ok(Some(_)) => return Err("wget failed to retrieve the HTTPS resource".to_string()),
-            Ok(None) => {
-                if started.elapsed() > MAX_DOWNLOAD_TIME
-                    || fs::metadata(destination).map(|m| m.len() > MAX_ARCHIVE_BYTES.max(MAX_MANIFEST_BYTES)).unwrap_or(false)
-                {
-                    let _ = command.kill();
-                    let _ = command.wait();
-                    let _ = fs::remove_file(destination);
-                    return Err("download exceeded its time or size limit".to_string());
-                }
-                thread::sleep(Duration::from_millis(100));
-            }
-            Err(error) => {
-                let _ = command.kill();
-                let _ = command.wait();
-                let _ = fs::remove_file(destination);
-                return Err(format!("cannot monitor wget: {error}"));
             }
         }
     }
@@ -429,6 +394,19 @@ fn validate_elf(path: &Path, arch: &str) -> Result<(), String> {
         2 => false,
         _ => return Err("ELF binary has invalid byte order".to_string()),
     };
+    let expected_class = match arch {
+        "x86_64" | "aarch64" => 2,
+        "armv7" | "mips" | "mipsel" => 1,
+        _ => return Err("unsupported executable architecture".to_string()),
+    };
+    if header[4] != expected_class {
+        return Err("ELF class does not match the selected architecture".to_string());
+    }
+    if (arch == "mips" && little_endian)
+        || (arch != "mips" && !little_endian)
+    {
+        return Err("ELF byte order does not match the selected architecture".to_string());
+    }
     let machine = if little_endian {
         u16::from_le_bytes([header[18], header[19]])
     } else {
