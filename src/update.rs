@@ -537,6 +537,44 @@ mod tests {
         assert_eq!(compare_versions("1.0.0", "0.1.5").unwrap(), std::cmp::Ordering::Greater);
     }
 
+    fn write_test_elf(path: &Path, class: u8, endian: u8, machine: u16) {
+        let mut header = [0u8; 20];
+        header[..4].copy_from_slice(b"\x7fELF");
+        header[4] = class;
+        header[5] = endian;
+        let bytes = if endian == 1 {
+            machine.to_le_bytes()
+        } else {
+            machine.to_be_bytes()
+        };
+        header[18..20].copy_from_slice(&bytes);
+        fs::write(path, header).unwrap();
+    }
+
+    #[test]
+    fn validates_elf_class_endian_and_machine_for_each_target_family() {
+        let root = std::env::temp_dir().join(format!("odoh-update-elf-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+
+        let x64 = root.join("x64");
+        write_test_elf(&x64, 2, 1, 62);
+        assert!(validate_elf(&x64, "x86_64").is_ok());
+
+        let mipsel = root.join("mipsel");
+        write_test_elf(&mipsel, 1, 1, 8);
+        assert!(validate_elf(&mipsel, "mipsel").is_ok());
+
+        let mips = root.join("mips");
+        write_test_elf(&mips, 1, 2, 8);
+        assert!(validate_elf(&mips, "mips").is_ok());
+
+        let wrong_endian = root.join("wrong-endian");
+        write_test_elf(&wrong_endian, 1, 2, 8);
+        assert!(validate_elf(&wrong_endian, "mipsel").is_err());
+
+        let _ = fs::remove_dir_all(root);
+    }
+
     #[test]
     fn digest_comparison_is_case_insensitive_and_constant_time() {
         assert!(constant_time_hex_eq(
