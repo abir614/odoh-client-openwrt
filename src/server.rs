@@ -183,9 +183,14 @@ fn build_servfail(query: &[u8]) -> Option<Vec<u8>> {
 
     let mut resp = Vec::with_capacity(q_end);
     resp.extend_from_slice(&query[0..2]);
-    let rd = query[2] & 0x01;
-    resp.push(0x80 | rd);
-    resp.push(0x82);
+    let query_flags = u16::from_be_bytes([query[2], query[3]]);
+    let response_flags = 0x8000
+        | (query_flags & 0x7800) // preserve opcode
+        | (query_flags & 0x0100) // preserve RD
+        | 0x0080 // RA
+        | 0x0002 // SERVFAIL
+        | (query_flags & 0x0010); // preserve CD
+    resp.extend_from_slice(&response_flags.to_be_bytes());
     resp.extend_from_slice(&actual_qdcount);
     resp.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
     if q_end > DNS_HEADER_LEN {
@@ -208,6 +213,10 @@ fn find_questions_end(pkt: &[u8], qdcount: usize) -> Option<usize> {
             }
             if len & 0xC0 == 0xC0 {
                 if pos + 2 > pkt.len() {
+                    return None;
+                }
+                let pointer = (((len & 0x3F) as usize) << 8) | pkt[pos + 1] as usize;
+                if pointer >= pos || pointer >= pkt.len() {
                     return None;
                 }
                 pos += 2;
@@ -261,10 +270,35 @@ mod tests {
     }
 
     #[test]
-    fn compression_pointer_question_is_bounded() {
+    fn compression_pointer_question_may_reference_prior_question() {
+        let mut q = vec![0; DNS_HEADER_LEN];
+        q[4..6].copy_from_slice(&2u16.to_be_bytes());
+        q.extend_from_slice(&[
+            7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0, 0, 1, 0, 1,
+        ]);
+        q.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1]);
+        assert_eq!(find_questions_end(&q, 2), Some(q.len()));
+    }
+
+    #[test]
+    fn compression_pointer_self_reference_is_rejected() {
         let mut q = vec![0; DNS_HEADER_LEN];
         q[4..6].copy_from_slice(&1u16.to_be_bytes());
         q.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1]);
-        assert_eq!(find_questions_end(&q, 1), Some(q.len()));
+        assert_eq!(find_questions_end(&q, 1), None);
+    }
+
+    #[test]
+    fn servfail_preserves_opcode_rd_and_cd() {
+        let mut q = query_with_question();
+        q[2] = 0x09; // opcode 1 plus RD
+        q[3] = 0x10; // CD
+        let r = build_servfail(&q).unwrap();
+        let flags = u16::from_be_bytes([r[2], r[3]]);
+        assert_eq!(flags & 0x7800, 0x0800);
+        assert_eq!(flags & 0x0100, 0x0100);
+        assert_eq!(flags & 0x0010, 0x0010);
+        assert_eq!(flags & 0x0080, 0x0080);
+        assert_eq!(flags & 0x000f, 2);
     }
 }
