@@ -515,3 +515,46 @@ OPTIONS:
         version = env!("CARGO_PKG_VERSION")
     );
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_https_endpoints() {
+        let ep = parse_https_url("https://example.com:8443/relay").unwrap();
+        assert_eq!(ep.host, "example.com");
+        assert_eq!(ep.port, 8443);
+        assert_eq!(ep.path, "/relay");
+    }
+
+    #[test]
+    fn parses_bracketed_ipv6_endpoint() {
+        let ep = parse_https_url("https://[2001:db8::1]/dns-query").unwrap();
+        assert_eq!(ep.host, "2001:db8::1");
+        assert_eq!(ep.port, 443);
+    }
+
+    #[test]
+    fn rejects_unsafe_or_invalid_endpoints() {
+        for value in [
+            "http://example.com/dns-query",
+            "https://user@example.com/dns-query",
+            "https://example.com:0/dns-query",
+            "https://example.com:65536/dns-query",
+            "https://example.com/a\r\nInjected: yes",
+            "https://example.com/dns-query?x=1",
+            "https://[not-ipv6]/dns-query",
+            "https://bad..example/dns-query",
+        ] {
+            assert!(parse_https_url(value).is_err(), "accepted {value}");
+        }
+    }
+
+    #[test]
+    fn decodes_hex_and_rejects_odd_length() {
+        assert_eq!(decode_hex("00:ab CD").unwrap(), [0x00, 0xab, 0xcd]);
+        assert!(decode_hex("abc").is_err());
+    }
+}
