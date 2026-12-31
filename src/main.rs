@@ -16,6 +16,8 @@ use crate::config::Config;
 use crate::odoh::OdohClient;
 use crate::server::{run_tcp_server, run_udp_server};
 
+const MAX_TCP_CONNECTIONS: usize = 16;
+
 fn main() -> ExitCode {
     let cfg = match Config::from_args() {
         Ok(Some(c)) => c,
@@ -55,11 +57,14 @@ fn main() -> ExitCode {
         );
     }
 
-    let permits = Arc::new(Semaphore::new(cfg.max_concurrency));
+    // One shared budget bounds in-flight DNS work across UDP and TCP.
+    let query_permits = Arc::new(Semaphore::new(cfg.max_concurrency));
+    // Idle TCP clients must not consume the DNS-query budget.
+    let connection_permits = Arc::new(Semaphore::new(MAX_TCP_CONNECTIONS));
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let verbose = cfg.verbose;
 
-    // Warm up upstream configs once on the main thread before opening listener threads.
+    // Warm up upstream configs once before opening listeners.
     if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -67,20 +72,28 @@ fn main() -> ExitCode {
         rt.block_on(client.warmup());
     }
 
-    // Spawn one dedicated thread per listen address (e.g. 127.0.0.1:5650 and 127.0.0.1:5660).
     let mut handles = Vec::with_capacity(cfg.listen.len());
     for (idx, addr) in cfg.listen.iter().copied().enumerate() {
         let cli = client.clone();
-        let perm = permits.clone();
+        let query_budget = query_permits.clone();
+        let connection_budget = connection_permits.clone();
         let rx = shutdown_rx.clone();
         let handle = thread::Builder::new()
             .name(format!("listener-{idx}"))
-            .spawn(move || run_listener_thread(addr, cli, perm, rx, verbose))
+            .spawn(move || {
+                run_listener_thread(
+                    addr,
+                    cli,
+                    query_budget,
+                    connection_budget,
+                    rx,
+                    verbose,
+                )
+            })
             .expect("failed to spawn listener thread");
         handles.push(handle);
     }
 
-    // Wait for SIGTERM/SIGINT on the main thread, then notify all listener threads.
     if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -123,7 +136,8 @@ async fn wait_shutdown(mut rx: watch::Receiver<bool>) {
 fn run_listener_thread(
     listen: SocketAddr,
     client: Arc<OdohClient>,
-    permits: Arc<Semaphore>,
+    query_permits: Arc<Semaphore>,
+    connection_permits: Arc<Semaphore>,
     shutdown_rx: watch::Receiver<bool>,
     verbose: bool,
 ) -> std::io::Result<()> {
@@ -133,8 +147,14 @@ fn run_listener_thread(
 
     rt.block_on(async move {
         tokio::select! {
-            res = run_udp_server(listen, client.clone(), permits.clone(), verbose) => res,
-            res = run_tcp_server(listen, client, permits, verbose) => res,
+            res = run_udp_server(listen, client.clone(), query_permits.clone(), verbose) => res,
+            res = run_tcp_server(
+                listen,
+                client,
+                query_permits,
+                connection_permits,
+                verbose,
+            ) => res,
             _ = wait_shutdown(shutdown_rx) => Ok(()),
         }
     })
