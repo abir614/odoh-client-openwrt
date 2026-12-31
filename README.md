@@ -28,6 +28,7 @@ A lightweight, **pure-Rust** [Oblivious DNS over HTTPS (ODoH / RFC 9230)](https:
   - Defaults to `127.0.0.1:5650` (add more `--listen` addresses for extra listener threads). Let `dnsmasq` handle DNS caching.
 - **OpenWrt `procd` + UCI integration**:
   - Ready-to-use init script, UCI config, and package `Makefile` under `openwrt/`.
+  - The service runs as the unprivileged `nobody:nogroup` account; the default loopback listener requires no elevated privileges.
 
 > **Note on TLS provider:** `rustls-rustcrypto` is currently marked experimental/alpha by its maintainers. It is the default here because it compiles cleanly as 100% pure Rust across OpenWrt musl targets with zero C toolchain dependencies. If your target supports `ring`, prefer building with:
 > `cargo build --release --no-default-features --features tls-ring --target <target>`
