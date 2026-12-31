@@ -11,7 +11,8 @@ const BOOTSTRAP_QUERY_TIMEOUT: Duration = Duration::from_millis(1500);
 /// 1. Static override (`override_ip`)
 /// 2. IP literal parse
 /// 3. Configured bootstrap UDP DNS servers (A then AAAA)
-/// 4. System resolver (`tokio::net::lookup_host`)
+/// If no bootstrap server is configured, hostname resolution fails closed rather than
+/// falling back to the system resolver and potentially leaking DNS or creating a loop.
 pub async fn resolve_host(
     host: &str,
     port: u16,
@@ -60,13 +61,12 @@ pub async fn resolve_host(
         }));
     }
 
-    let mut addrs = tokio::net::lookup_host((host, port)).await?;
-    addrs.next().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("system DNS returned no addresses for {host}"),
-        )
-    })
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!(
+            "no bootstrap DNS servers configured; refusing system DNS fallback for {host}"
+        ),
+    ))
 }
 
 async fn query_udp_dns(
