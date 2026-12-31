@@ -30,7 +30,7 @@ pub struct Upstream {
 /// Default independent ODoH relay + target pairs (load-balanced round-robin).
 pub const DEFAULT_UPSTREAMS: &[(&str, &str)] = &[
     (
-        "https://odoh-relay.edgecompute.app/dns-query",
+        "https://odoh-relay.edgecompute.app/",
         "odoh.cloudflare-dns.com",
     ),
     (
