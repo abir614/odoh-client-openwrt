@@ -330,7 +330,7 @@ impl UpstreamClient {
             }
             Err(e) => {
                 if let Some(entry) = guard.as_ref() {
-                    if entry.fetched_at.elapsed() <= self.stale_config_limit() {
+                    if entry.fetched_at.elapsed() <= stale_config_limit(self.config_refresh) {
                         if self.verbose {
                             eprintln!(
                                 "[odoh] {} config refresh failed ({e}), retaining last known config",
