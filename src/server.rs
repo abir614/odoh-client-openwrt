@@ -15,7 +15,6 @@ const MAX_TCP_QUERY: usize = 65535;
 const DNS_HEADER_LEN: usize = 12;
 const TCP_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Runs the local UDP DNS listener until the task is aborted or an unrecoverable error occurs.
 pub async fn run_udp_server(
     listen: SocketAddr,
     client: Arc<OdohClient>,
@@ -35,7 +34,7 @@ pub async fn run_udp_server(
 
         let Ok(permit) = permits.clone().try_acquire_owned() else {
             if verbose {
-                eprintln!("[udp] max concurrency reached, returning SERVFAIL to {peer}");
+                eprintln!("[udp] max query concurrency reached, returning SERVFAIL to {peer}");
             }
             if let Some(sf) = build_servfail(&query) {
                 let _ = socket.send_to(&sf, peer).await;
@@ -68,11 +67,11 @@ pub async fn run_udp_server(
     }
 }
 
-/// Runs the local TCP DNS listener until the task is aborted or an unrecoverable error occurs.
 pub async fn run_tcp_server(
     listen: SocketAddr,
     client: Arc<OdohClient>,
-    permits: Arc<Semaphore>,
+    query_permits: Arc<Semaphore>,
+    connection_permits: Arc<Semaphore>,
     verbose: bool,
 ) -> io::Result<()> {
     let listener = TcpListener::bind(listen).await?;
@@ -82,17 +81,18 @@ pub async fn run_tcp_server(
         let (stream, peer) = listener.accept().await?;
         let _ = stream.set_nodelay(true);
 
-        let Ok(permit) = permits.clone().try_acquire_owned() else {
+        let Ok(connection_permit) = connection_permits.clone().try_acquire_owned() else {
             if verbose {
-                eprintln!("[tcp] max concurrency reached, dropping {peer}");
+                eprintln!("[tcp] maximum TCP connections reached, dropping {peer}");
             }
             continue;
         };
 
         let cli = client.clone();
+        let query_budget = query_permits.clone();
         tokio::spawn(async move {
-            let _permit = permit;
-            if let Err(e) = handle_tcp_conn(stream, cli).await {
+            let _connection_permit = connection_permit;
+            if let Err(e) = handle_tcp_conn(stream, cli, query_budget).await {
                 if verbose {
                     eprintln!("[tcp] {peer}: {e}");
                 }
@@ -101,18 +101,22 @@ pub async fn run_tcp_server(
     }
 }
 
-async fn handle_tcp_conn(mut stream: TcpStream, client: Arc<OdohClient>) -> io::Result<()> {
+async fn handle_tcp_conn(
+    mut stream: TcpStream,
+    client: Arc<OdohClient>,
+    query_permits: Arc<Semaphore>,
+) -> io::Result<()> {
     loop {
         let mut len_buf = [0u8; 2];
         match timeout(TCP_IDLE_TIMEOUT, stream.read_exact(&mut len_buf)).await {
             Ok(Ok(_)) => {}
             Ok(Err(e)) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
             Ok(Err(e)) => return Err(e),
-            Err(_) => return Ok(()), // close idle TCP connection and release permit
+            Err(_) => return Ok(()),
         }
 
         let msg_len = u16::from_be_bytes(len_buf) as usize;
-        if msg_len < DNS_HEADER_LEN || msg_len > MAX_TCP_QUERY {
+        if !(DNS_HEADER_LEN..=MAX_TCP_QUERY).contains(&msg_len) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "invalid TCP DNS message length",
@@ -124,6 +128,15 @@ async fn handle_tcp_conn(mut stream: TcpStream, client: Arc<OdohClient>) -> io::
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "TCP DNS read timeout"))??;
 
+        // The connection budget is held for the socket lifetime; the query budget
+        // is held only while resolving and writing one DNS response.
+        let Ok(_query_permit) = query_permits.clone().try_acquire_owned() else {
+            if let Some(sf) = build_servfail(&query) {
+                write_tcp_response(&mut stream, &sf).await?;
+            }
+            continue;
+        };
+
         let resp = match client.resolve(&query).await {
             Ok(r) => r,
             Err(_) => match build_servfail(&query) {
@@ -132,22 +145,22 @@ async fn handle_tcp_conn(mut stream: TcpStream, client: Arc<OdohClient>) -> io::
             },
         };
 
-        if resp.len() > MAX_TCP_QUERY {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "DNS response exceeds TCP limit",
-            ));
-        }
-
-        let resp_len = (resp.len() as u16).to_be_bytes();
-        stream.write_all(&resp_len).await?;
-        stream.write_all(&resp).await?;
-        stream.flush().await?;
+        write_tcp_response(&mut stream, &resp).await?;
     }
 }
 
-/// Constructs a minimal DNS SERVFAIL response preserving the query ID and question section only
-/// (without copying trailing additional/EDNS0 records while ARCOUNT is zeroed).
+async fn write_tcp_response(stream: &mut TcpStream, resp: &[u8]) -> io::Result<()> {
+    if resp.len() > MAX_TCP_QUERY {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "DNS response exceeds TCP limit",
+        ));
+    }
+    stream.write_all(&(resp.len() as u16).to_be_bytes()).await?;
+    stream.write_all(resp).await?;
+    stream.flush().await
+}
+
 fn build_servfail(query: &[u8]) -> Option<Vec<u8>> {
     if query.len() < DNS_HEADER_LEN {
         return None;
@@ -161,13 +174,10 @@ fn build_servfail(query: &[u8]) -> Option<Vec<u8>> {
     };
 
     let mut resp = Vec::with_capacity(q_end);
-    // Copy transaction ID
     resp.extend_from_slice(&query[0..2]);
-    // QR=1 (response), copy RD bit from query, set RA=1 and RCODE=2 (SERVFAIL)
     let rd = query[2] & 0x01;
     resp.push(0x80 | rd);
     resp.push(0x82);
-    // Preserve QDCOUNT only if we successfully parsed the question section
     resp.extend_from_slice(&actual_qdcount);
     resp.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
     if q_end > DNS_HEADER_LEN {
@@ -195,12 +205,58 @@ fn find_questions_end(pkt: &[u8], qdcount: usize) -> Option<usize> {
                 pos += 2;
                 break;
             }
-            pos += 1 + len as usize;
+            if len & 0xC0 != 0 || len > 63 {
+                return None;
+            }
+            let next = pos.checked_add(1 + len as usize)?;
+            if next > pkt.len() {
+                return None;
+            }
+            pos = next;
         }
         if pos + 4 > pkt.len() {
             return None;
         }
-        pos += 4; // QTYPE + QCLASS
+        pos += 4;
     }
     Some(pos)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn query_with_question() -> Vec<u8> {
+        let mut q = vec![0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0];
+        q.extend_from_slice(&[7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0]);
+        q.extend_from_slice(&[0, 1, 0, 1]);
+        q
+    }
+
+    #[test]
+    fn servfail_preserves_question_and_id() {
+        let q = query_with_question();
+        let r = build_servfail(&q).unwrap();
+        assert_eq!(&r[..2], &[0x12, 0x34]);
+        assert_eq!(r[3] & 0x0f, 2);
+        assert_eq!(&r[4..6], &[0, 1]);
+        assert_eq!(&r[12..], &q[12..]);
+    }
+
+    #[test]
+    fn malformed_question_is_not_copied() {
+        let mut q = query_with_question();
+        q.truncate(15);
+        let r = build_servfail(&q).unwrap();
+        assert_eq!(&r[4..6], &[0, 0]);
+        assert_eq!(r.len(), DNS_HEADER_LEN);
+    }
+
+    #[test]
+    fn compression_pointer_question_is_bounded() {
+        let mut q = vec![0; DNS_HEADER_LEN];
+        q[4..6].copy_from_slice(&1u16.to_be_bytes());
+        q.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1]);
+        assert_eq!(find_questions_end(&q, 1), Some(q.len()));
+    }
 }
