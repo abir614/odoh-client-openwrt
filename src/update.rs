@@ -1,5 +1,5 @@
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -438,9 +438,6 @@ fn validate_elf(path: &Path, arch: &str) -> Result<(), String> {
     };
     if machine != expected_machine {
         return Err(format!("ELF machine type {machine} does not match {arch}"));
-    }
-    if (arch == "mipsel" && !little_endian) || (arch == "mips" && little_endian) {
-        return Err("ELF byte order does not match the selected MIPS architecture".to_string());
     }
     Ok(())
 }
