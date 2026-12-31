@@ -2,12 +2,15 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 const OWNER: &str = "abir614";
 const REPO: &str = "odoh-client-openwrt";
 const MAX_MANIFEST_BYTES: u64 = 16 * 1024;
 const MAX_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_BINARY_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_DOWNLOAD_TIME: Duration = Duration::from_secs(300);
 
 struct TempDir(PathBuf);
 
@@ -95,7 +98,7 @@ fn update() -> Result<(), String> {
 
     let actual_hash = sha256_file(&archive)?;
     if !constant_time_hex_eq(&actual_hash, &manifest.sha256) {
-        return Err("downloaded archive SHA-256 does not match the signed-off manifest; refusing installation".to_string());
+        return Err("downloaded archive SHA-256 does not match the published manifest; refusing installation".to_string());
     }
 
     let current_hash = sha256_file(&executable)?;
@@ -282,29 +285,72 @@ fn fetch_url(url: &str, destination: &Path) -> Result<(), String> {
         return Err("refusing non-HTTPS update URL".to_string());
     }
     let _ = fs::remove_file(destination);
-    let uclient = Command::new("uclient-fetch")
-        .arg("-O")
-        .arg(destination)
-        .arg(url)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    if matches!(uclient, Ok(status) if status.success()) {
-        return Ok(());
-    }
 
-    let _ = fs::remove_file(destination);
-    let wget = Command::new("wget")
-        .arg("-O")
-        .arg(destination)
-        .arg(url)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    if matches!(wget, Ok(status) if status.success()) {
-        Ok(())
-    } else {
-        Err("neither uclient-fetch nor wget could retrieve the HTTPS resource".to_string())
+    let mut command = match Command::new("uclient-fetch")
+        .arg("-T").arg("30").arg("-O").arg(destination).arg(url)
+        .stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+    {
+        Ok(child) => child,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return fetch_with_wget(url, destination);
+        }
+        Err(error) => return Err(format!("cannot start uclient-fetch: {error}")),
+    };
+
+    let started = Instant::now();
+    loop {
+        match command.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(_)) => return Err("uclient-fetch failed; refusing an unverified fallback".to_string()),
+            Ok(None) => {
+                if started.elapsed() > MAX_DOWNLOAD_TIME
+                    || fs::metadata(destination).map(|m| m.len() > MAX_ARCHIVE_BYTES.max(MAX_MANIFEST_BYTES)).unwrap_or(false)
+                {
+                    let _ = command.kill();
+                    let _ = command.wait();
+                    let _ = fs::remove_file(destination);
+                    return Err("download exceeded its time or size limit".to_string());
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            Err(error) => {
+                let _ = command.kill();
+                let _ = command.wait();
+                let _ = fs::remove_file(destination);
+                return Err(format!("cannot monitor uclient-fetch: {error}"));
+            }
+        }
+    }
+}
+
+fn fetch_with_wget(url: &str, destination: &Path) -> Result<(), String> {
+    let mut command = Command::new("wget")
+        .arg("-T").arg("30").arg("-O").arg(destination).arg(url)
+        .stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+        .map_err(|e| format!("uclient-fetch is unavailable and wget could not start: {e}"))?;
+    let started = Instant::now();
+    loop {
+        match command.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(_)) => return Err("wget failed to retrieve the HTTPS resource".to_string()),
+            Ok(None) => {
+                if started.elapsed() > MAX_DOWNLOAD_TIME
+                    || fs::metadata(destination).map(|m| m.len() > MAX_ARCHIVE_BYTES.max(MAX_MANIFEST_BYTES)).unwrap_or(false)
+                {
+                    let _ = command.kill();
+                    let _ = command.wait();
+                    let _ = fs::remove_file(destination);
+                    return Err("download exceeded its time or size limit".to_string());
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            Err(error) => {
+                let _ = command.kill();
+                let _ = command.wait();
+                let _ = fs::remove_file(destination);
+                return Err(format!("cannot monitor wget: {error}"));
+            }
+        }
     }
 }
 
@@ -420,7 +466,7 @@ fn is_root() -> bool {
         if let Some(uid_line) = status.lines().find(|line| line.starts_with("Uid:")) {
             return uid_line
                 .split_whitespace()
-                .nth(2)
+                .nth(1)
                 .and_then(|uid| uid.parse::<u32>().ok())
                 == Some(0);
         }
