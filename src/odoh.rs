@@ -103,38 +103,39 @@ impl OdohClient {
         let start = self.next_idx.fetch_add(1, Ordering::Relaxed) % count;
         let now = self.now_secs();
 
-        // First pass: try healthy upstreams in round-robin order.
-        // Second pass: if all were in cooldown, still try them so we never stall permanently.
+        // If at least one upstream is healthy, skip those already in cooldown.
+        // If all are cooling down, probe them once in round-robin order. Each upstream
+        // is attempted at most once per DNS query; newly failed entries are not retried
+        // immediately in the same request.
+        let has_healthy = self
+            .upstreams
+            .iter()
+            .any(|u| u.unhealthy_until_secs.load(Ordering::Relaxed) <= now);
         let mut last_err: Option<io::Error> = None;
-        for skip_unhealthy in [true, false] {
-            for offset in 0..count {
-                let idx = (start + offset) % count;
-                let u = &self.upstreams[idx];
-                let until = u.unhealthy_until_secs.load(Ordering::Relaxed);
-                let is_unhealthy = until > now;
+        for offset in 0..count {
+            let idx = (start + offset) % count;
+            let u = &self.upstreams[idx];
+            let until = u.unhealthy_until_secs.load(Ordering::Relaxed);
+            let is_unhealthy = until > now;
 
-                if skip_unhealthy && is_unhealthy {
-                    continue;
-                }
-                if !skip_unhealthy && !is_unhealthy {
-                    continue; // already tried in the first pass
-                }
+            if has_healthy && is_unhealthy {
+                continue;
+            }
 
-                match u.resolve(dns_query).await {
-                    Ok(resp) => {
-                        if until != 0 {
-                            u.unhealthy_until_secs.store(0, Ordering::Relaxed);
-                        }
-                        return Ok(resp);
+            match u.resolve(dns_query).await {
+                Ok(resp) => {
+                    if until != 0 {
+                        u.unhealthy_until_secs.store(0, Ordering::Relaxed);
                     }
-                    Err(e) => {
-                        u.unhealthy_until_secs
-                            .store(now.saturating_add(UNHEALTHY_COOLDOWN_SECS), Ordering::Relaxed);
-                        if self.verbose {
-                            eprintln!("[odoh] upstream {} failed ({e}), failing over", u.label);
-                        }
-                        last_err = Some(e);
+                    return Ok(resp);
+                }
+                Err(e) => {
+                    u.unhealthy_until_secs
+                        .store(now.saturating_add(UNHEALTHY_COOLDOWN_SECS), Ordering::Relaxed);
+                    if self.verbose {
+                        eprintln!("[odoh] upstream {} failed ({e}), failing over", u.label);
                     }
+                    last_err = Some(e);
                 }
             }
         }
