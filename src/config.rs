@@ -27,7 +27,7 @@ pub struct Upstream {
     pub target_ip: Option<IpAddr>,
 }
 
-/// Default independent ODoH relay + target pairs (load-balanced round-robin).
+/// Default independently operated ODoH relays, both targeting Cloudflare ODoH (round-robin).
 pub const DEFAULT_UPSTREAMS: &[(&str, &str)] = &[
     (
         "https://odoh-relay.edgecompute.app/",
