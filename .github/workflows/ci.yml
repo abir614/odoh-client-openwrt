@@ -42,6 +42,11 @@ jobs:
           path: Cargo.lock
           if-no-files-found: error
 
+      - name: Audit dependency advisories
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 
