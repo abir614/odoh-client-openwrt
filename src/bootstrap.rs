@@ -93,7 +93,7 @@ async fn query_udp_dns(
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "bootstrap DNS timeout"))??;
 
-    parse_dns_answer(&buf[..n], txid, qtype)
+    parse_dns_answer(&buf[..n], txid, qtype, host)
 }
 
 fn build_dns_query(txid: u16, host: &str, qtype: u16) -> io::Result<Vec<u8>> {
@@ -121,7 +121,12 @@ fn build_dns_query(txid: u16, host: &str, qtype: u16) -> io::Result<Vec<u8>> {
     Ok(pkt)
 }
 
-fn parse_dns_answer(pkt: &[u8], expected_txid: u16, want_qtype: u16) -> io::Result<Option<IpAddr>> {
+fn parse_dns_answer(
+    pkt: &[u8],
+    expected_txid: u16,
+    want_qtype: u16,
+    expected_host: &str,
+) -> io::Result<Option<IpAddr>> {
     if pkt.len() < 12 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "short DNS packet"));
     }
@@ -132,25 +137,55 @@ fn parse_dns_answer(pkt: &[u8], expected_txid: u16, want_qtype: u16) -> io::Resu
             "mismatched DNS transaction ID",
         ));
     }
+
     let flags = u16::from_be_bytes([pkt[2], pkt[3]]);
-    let rcode = flags & 0x000F;
-    if rcode != 0 {
-        return Ok(None);
+    if flags & 0x8000 == 0 || flags & 0x7800 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "bootstrap DNS packet is not a standard response",
+        ));
+    }
+    if flags & 0x0200 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "truncated bootstrap DNS response",
+        ));
     }
 
     let qdcount = u16::from_be_bytes([pkt[4], pkt[5]]) as usize;
     let ancount = u16::from_be_bytes([pkt[6], pkt[7]]) as usize;
+    if qdcount != 1 || ancount > 64 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unexpected bootstrap DNS section counts",
+        ));
+    }
 
-    let mut pos = 12;
-    for _ in 0..qdcount {
-        pos = skip_dns_name(pkt, pos)?;
-        if pos + 4 > pkt.len() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "truncated DNS question",
-            ));
-        }
-        pos += 4; // QTYPE + QCLASS
+    let (question_name, mut pos) = decode_dns_name(pkt, 12)?;
+    if !question_name.eq_ignore_ascii_case(expected_host.trim_end_matches('.')) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "bootstrap DNS question name mismatch",
+        ));
+    }
+    if pos + 4 > pkt.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "truncated DNS question",
+        ));
+    }
+    let question_type = u16::from_be_bytes([pkt[pos], pkt[pos + 1]]);
+    let question_class = u16::from_be_bytes([pkt[pos + 2], pkt[pos + 3]]);
+    if question_type != want_qtype || question_class != 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "bootstrap DNS question type/class mismatch",
+        ));
+    }
+    pos += 4;
+
+    if flags & 0x000f != 0 {
+        return Ok(None);
     }
 
     for _ in 0..ancount {
@@ -166,7 +201,7 @@ fn parse_dns_answer(pkt: &[u8], expected_txid: u16, want_qtype: u16) -> io::Resu
         let rdlen = u16::from_be_bytes([pkt[pos + 8], pkt[pos + 9]]) as usize;
         pos += 10;
 
-        if pos + rdlen > pkt.len() {
+        if pos.checked_add(rdlen).filter(|end| *end <= pkt.len()).is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "truncated DNS rdata",
@@ -190,6 +225,81 @@ fn parse_dns_answer(pkt: &[u8], expected_txid: u16, want_qtype: u16) -> io::Resu
     }
 
     Ok(None)
+}
+
+fn decode_dns_name(pkt: &[u8], start: usize) -> io::Result<(String, usize)> {
+    let mut labels = Vec::new();
+    let mut pos = start;
+    let mut consumed = None;
+    let mut jumps = 0usize;
+    let mut wire_len = 1usize;
+
+    loop {
+        if pos >= pkt.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "truncated DNS name",
+            ));
+        }
+        let len = pkt[pos];
+        if len == 0 {
+            let end = consumed.unwrap_or(pos + 1);
+            return Ok((labels.join("."), end));
+        }
+        if len & 0xc0 == 0xc0 {
+            if pos + 1 >= pkt.len() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "truncated DNS compression pointer",
+                ));
+            }
+            let target = (((len & 0x3f) as usize) << 8) | pkt[pos + 1] as usize;
+            if target >= pkt.len() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "DNS compression pointer out of bounds",
+                ));
+            }
+            if consumed.is_none() {
+                consumed = Some(pos + 2);
+            }
+            jumps += 1;
+            if jumps > 16 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "DNS name compression loop",
+                ));
+            }
+            pos = target;
+            continue;
+        }
+        if len & 0xc0 != 0 || len > 63 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid DNS label length",
+            ));
+        }
+        pos += 1;
+        let end = pos.checked_add(len as usize).filter(|end| *end <= pkt.len()).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "truncated DNS label")
+        })?;
+        wire_len = wire_len.saturating_add(len as usize + 1);
+        if wire_len > 255 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "DNS name exceeds maximum wire length",
+            ));
+        }
+        let label = &pkt[pos..end];
+        if !label.is_ascii() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "non-ASCII bootstrap DNS label",
+            ));
+        }
+        labels.push(String::from_utf8_lossy(label).to_ascii_lowercase());
+        pos = end;
+    }
 }
 
 fn skip_dns_name(pkt: &[u8], mut pos: usize) -> io::Result<usize> {
