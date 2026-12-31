@@ -11,13 +11,16 @@ A lightweight, **pure-Rust** [Oblivious DNS over HTTPS (ODoH / RFC 9230)](https:
   - Optional `--no-default-features --features tls-ring` for production TLS where `ring` builds cleanly
 - **Minimal OpenWrt footprint**:
   - Single-threaded Tokio runtime (`current_thread`) for low RAM usage
+  - Bounded in-flight DNS queries (default 16, maximum 256), TCP connections (maximum 16), UDP datagrams, HTTP headers/bodies, and idle TLS pools
   - Custom lightweight HTTP/1.1 keep-alive client (`MAX_IDLE_CONNS = 4` per proxy, `0` for hourly config fetches, no heavy `reqwest`/`hyper` dependency tree)
   - Release profile tuned for pure-Rust crypto speed (`opt-level = 3`, LTO, `codegen-units = 1`, `panic = "abort"`, stripped)
-- **Built-in bootstrap DNS resolver with 5-min cache**:
-  - Resolves proxy and target hostnames directly over UDP (`--bootstrap`) or via static IP overrides (`--proxy-ip`, `--target-ip`), avoiding circular DNS dependencies and extra plain-DNS lookups on reconnects.
+- **Explicit bootstrap DNS with a 5-min cache**:
+  - Resolves only the relay and target endpoint hostnames over the configured bootstrap servers (`--bootstrap`), or uses static IP overrides (`--proxy-ip`, `--target-ip`).
+  - Bootstrap lookups use ordinary UDP DNS and therefore reveal the relay/target hostnames to those bootstrap resolvers, but never send the DNS question being forwarded. The client now fails closed if bootstrap DNS is missing; it does not silently fall back to the system resolver, avoiding resolver loops and hidden DNS leaks.
 - **End-to-end privacy**:
   - 128-byte block-aligned ODoH query padding by default (`--padding`, `0` to disable) hides domain-length hints from relays.
-  - Optional Cloudflare Worker target ([cloudflare-worker/worker.js](cloudflare-worker/worker.js)) supports both DoH and RFC 9230 ODoH with 128-byte block-aligned response padding and ECS stripping.
+  - ODoH separates the relay (which sees the client IP but not the DNS question) from the target (which sees the DNS question but not the client IP). This protection depends on using independently operated relay and target services.
+  - **The bundled [cloudflare-worker/worker.js](cloudflare-worker/worker.js) is legacy and must not be deployed for new production use**; it uses the old key-storage design. Use the maintained encrypted-KV Worker in [ODoH-KEY-GEN](https://github.com/abir614/ODoH-KEY-GEN) instead.
 - **Automatic `ObliviousDoHConfigs` management**:
   - Fetches `/.well-known/odohconfigs` on startup and refreshes periodically (or on HTTP 401 / decryption failure).
   - Supports `--odoh-config-hex` for static target configs.
