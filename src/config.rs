@@ -539,6 +539,10 @@ odoh-client {version} — Pure-Rust Oblivious DoH (RFC 9230) DNS forwarder for O
 
 USAGE:
     odoh-client [OPTIONS]
+    odoh-client update             Check, verify, and install the approved build
+
+COMMANDS:
+    update                         Install the approved v0.1.5 maintenance build (or later major)
 
 UPSTREAMS (round-robin load balancing with automatic failover):
     -u, --upstream <PROXY,TARGET>  Repeatable relay+target pair, e.g.:
