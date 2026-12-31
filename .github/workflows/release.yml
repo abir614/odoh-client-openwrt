@@ -81,20 +81,29 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      - name: Generate dependency lockfile if absent
+        run: |
+          if [ ! -f Cargo.lock ]; then cargo generate-lockfile; fi
+
+      - name: Audit dependency advisories
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 
       - name: Test RustCrypto TLS backend
-        run: cargo test --all-targets
+        run: cargo test --locked --all-targets
 
       - name: Test ring TLS backend
-        run: cargo test --all-targets --no-default-features --features tls-ring
+        run: cargo test --locked --all-targets --no-default-features --features tls-ring
 
       - name: Run Clippy (RustCrypto)
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Run Clippy (ring)
-        run: cargo clippy --all-targets --no-default-features --features tls-ring -- -D warnings
+        run: cargo clippy --locked --all-targets --no-default-features --features tls-ring -- -D warnings
 
   build:
     name: Build (${{ matrix.target }})
@@ -169,11 +178,11 @@ jobs:
 
       - name: Build release binary (native)
         if: matrix.use_cross == false
-        run: cargo build --release --target ${{ matrix.target }} --no-default-features --features ${{ matrix.tls_features }} ${{ matrix.extra_args }}
+        run: cargo build --locked --release --target ${{ matrix.target }} --no-default-features --features ${{ matrix.tls_features }} ${{ matrix.extra_args }}
 
       - name: Build release binary (cross)
         if: matrix.use_cross == true
-        run: cross build --release --target ${{ matrix.target }} --no-default-features --features ${{ matrix.tls_features }} ${{ matrix.extra_args }}
+        run: cross build --locked --release --target ${{ matrix.target }} --no-default-features --features ${{ matrix.tls_features }} ${{ matrix.extra_args }}
 
       - name: Package release archive
         env:
