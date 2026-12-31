@@ -102,6 +102,27 @@ Legacy single-upstream flags (`--proxy` + `--target-host`) are still supported. 
    logread -e odoh-client
    ```
 
+## Built-in updater
+
+Run the updater manually as root on OpenWrt:
+
+```sh
+odoh-client update
+```
+
+The updater:
+- Retrieves the approved update manifest from the latest GitHub Release asset first, then falls back to `raw.githubusercontent.com` and jsDelivr.
+- Does not call the GitHub REST API and therefore does not consume its unauthenticated API request quota.
+- Downloads the architecture-specific v0.1.5 (or later major) archive over HTTPS and checks its SHA-256 digest against the manifest before installation.
+- Rejects downgrades, unexpected archive names, wrong ELF architectures, and unverified downloads.
+- Stages the new binary on the same filesystem, atomically replaces `/usr/sbin/odoh-client`, retains the previous binary at `/usr/sbin/.odoh-client.previous`, and restarts the procd service. If restart fails, it restores the previous binary.
+
+The updater uses OpenWrt's `uclient-fetch` (with certificate validation) and only falls back to `wget` if `uclient-fetch` is not installed. It requires `tar` and `sha256sum`, which are normally available in the OpenWrt base system. Run it from the installed `/usr/sbin/odoh-client` binary as root; it intentionally refuses to replace binaries from arbitrary paths.
+
+**Version policy:** routine fixes rebuild and replace the assets attached to the existing `v0.1.5` release. They do not create a new version or tag. The manual release workflow offers only a maintenance rebuild or a new major version. The updater can therefore install a same-version maintenance binary when its digest differs, without treating it as a downgrade.
+
+**Mirror and trust:** the manifest has a GitHub Release download URL, a GitHub Raw URL, and a jsDelivr mirror. Release binaries are downloaded from GitHub's release CDN, not from an unknown third-party binary proxy. SHA-256 protects against corruption or mismatched downloads; the manifest and binary still share the repository/release trust root, so this is not a detached cryptographic signature.
+
 ## Architecture
 
 - [src/main.rs](src/main.rs) — entry point, single-threaded Tokio runtime, SIGTERM/SIGINT shutdown
