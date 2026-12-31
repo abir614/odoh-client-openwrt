@@ -268,6 +268,7 @@ jobs:
               echo "sha256.${ARCH}=${HASH}"
             done
           } > update/stable.txt
+          cp update/stable.txt release-assets/UPDATE-MANIFEST.txt
           cat release-assets/SHA256SUMS.txt
           cat update/stable.txt
 
@@ -301,6 +302,7 @@ jobs:
           files: |
             release-assets/*.tar.gz
             release-assets/SHA256SUMS.txt
+            release-assets/UPDATE-MANIFEST.txt
           overwrite_files: true
           generate_release_notes: false
           body: ${{ needs.version.outputs.mode == 'maintenance' && 'Maintenance rebuild of the existing release. No new version or tag was created.' || 'Major release.' }}
