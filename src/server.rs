@@ -14,6 +14,7 @@ const MAX_UDP_QUERY: usize = 4096;
 const MAX_TCP_QUERY: usize = 65535;
 const DNS_HEADER_LEN: usize = 12;
 const TCP_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+const TCP_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub async fn run_udp_server(
     listen: SocketAddr,
@@ -159,9 +160,13 @@ async fn write_tcp_response(stream: &mut TcpStream, resp: &[u8]) -> io::Result<(
             "DNS response exceeds TCP limit",
         ));
     }
-    stream.write_all(&(resp.len() as u16).to_be_bytes()).await?;
-    stream.write_all(resp).await?;
-    stream.flush().await
+    timeout(TCP_WRITE_TIMEOUT, async {
+        stream.write_all(&(resp.len() as u16).to_be_bytes()).await?;
+        stream.write_all(resp).await?;
+        stream.flush().await
+    })
+    .await
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "TCP DNS write timeout"))?
 }
 
 fn build_servfail(query: &[u8]) -> Option<Vec<u8>> {
