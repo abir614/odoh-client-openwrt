@@ -278,7 +278,9 @@ async fn exchange(
     let mut keep_alive = !conn_close && (conn_keep_alive || !is_http10);
 
     let body = if chunked {
-        read_chunked_body(stream, &mut body_buf).await?
+        let (body, reusable) = read_chunked_body(stream, &mut body_buf).await?;
+        keep_alive &= reusable;
+        body
     } else if let Some(len) = content_length {
         if len > MAX_BODY_BYTES {
             return Err(io::Error::new(
@@ -323,75 +325,125 @@ async fn exchange(
 async fn read_chunked_body(
     stream: &mut TlsStream<TcpStream>,
     pending: &mut Vec<u8>,
-) -> io::Result<Vec<u8>> {
-    let mut out = Vec::new();
+) -> io::Result<(Vec<u8>, bool)> {
     let mut tmp = [0u8; 2048];
 
     loop {
-        // Read until we have the chunk size line ending in CRLF.
-        let line_end = loop {
-            if let Some(pos) = find_crlf(pending) {
-                break pos;
-            }
-            if pending.len() >= MAX_HEADER_BYTES {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "chunk size line too large",
-                ));
-            }
-            let n = stream.read(&mut tmp).await?;
-            if n == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "truncated chunked encoding header",
-                ));
-            }
-            pending.extend_from_slice(&tmp[..n]);
-        };
-
-        let size_line = std::str::from_utf8(&pending[..line_end])
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid chunk size"))?;
-        let size_hex = size_line.split(';').next().unwrap_or("").trim();
-        let chunk_size = usize::from_str_radix(size_hex, 16)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid chunk size hex"))?;
-        pending.drain(..line_end + 2);
-
-        if chunk_size == 0 {
-            // Drain trailing CRLF (or optional empty trailer line).
-            while find_crlf(pending).is_none() {
-                let n = stream.read(&mut tmp).await?;
-                if n == 0 {
-                    break;
-                }
-                pending.extend_from_slice(&tmp[..n]);
-            }
-            break;
+        if let Some((body, consumed)) = try_decode_chunked(pending)? {
+            pending.drain(..consumed);
+            // This client never pipelines requests. Extra bytes make this connection non-reusable.
+            return Ok((body, pending.is_empty()));
         }
 
-        if out.len().saturating_add(chunk_size) > MAX_BODY_BYTES {
+        if pending.len() > MAX_BODY_BYTES + MAX_HEADER_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "chunked HTTP response exceeds maximum size",
+                "chunked HTTP response exceeds framing limits",
             ));
         }
 
-        let need = chunk_size + 2; // payload + trailing CRLF
-        while pending.len() < need {
-            let n = stream.read(&mut tmp).await?;
-            if n == 0 {
+        let n = stream.read(&mut tmp).await?;
+        if n == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "truncated chunked HTTP response",
+            ));
+        }
+        pending.extend_from_slice(&tmp[..n]);
+    }
+}
+
+/// Parses a complete chunked body. None means more network bytes are needed.
+fn try_decode_chunked(input: &[u8]) -> io::Result<Option<(Vec<u8>, usize)>> {
+    let mut pos = 0usize;
+    let mut out = Vec::new();
+    let mut trailer_bytes = 0usize;
+
+    loop {
+        let line_end = match find_crlf(&input[pos..]) {
+            Some(end) => end,
+            None if input.len() - pos <= MAX_HEADER_BYTES => return Ok(None),
+            None => {
                 return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "truncated chunk payload",
-                ));
+                    io::ErrorKind::InvalidData,
+                    "chunk size line too large",
+                ))
             }
-            pending.extend_from_slice(&tmp[..n]);
+        };
+        if line_end > MAX_HEADER_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "chunk size line too large",
+            ));
         }
 
-        out.extend_from_slice(&pending[..chunk_size]);
-        pending.drain(..need);
-    }
+        let line = std::str::from_utf8(&input[pos..pos + line_end])
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid chunk size line"))?;
+        let size_text = line.split(';').next().unwrap_or("").trim();
+        if size_text.is_empty() || !size_text.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid chunk size",
+            ));
+        }
+        let chunk_size = usize::from_str_radix(size_text, 16)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid chunk size"))?;
+        pos += line_end + 2;
 
-    Ok(out)
+        if chunk_size == 0 {
+            loop {
+                let trailer_end = match find_crlf(&input[pos..]) {
+                    Some(end) => end,
+                    None if input.len() - pos <= MAX_HEADER_BYTES => return Ok(None),
+                    None => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "HTTP trailers too large",
+                        ))
+                    }
+                };
+                trailer_bytes = trailer_bytes.saturating_add(trailer_end + 2);
+                if trailer_bytes > MAX_HEADER_BYTES {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "HTTP trailers too large",
+                    ));
+                }
+                let trailer = &input[pos..pos + trailer_end];
+                pos += trailer_end + 2;
+                if trailer.is_empty() {
+                    return Ok(Some((out, pos)));
+                }
+                if !trailer.contains(&b':') || !trailer.is_ascii() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "malformed HTTP trailer field",
+                    ));
+                }
+            }
+        }
+
+        if out.len().checked_add(chunk_size).filter(|n| *n <= MAX_BODY_BYTES).is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "chunked HTTP response exceeds maximum body size",
+            ));
+        }
+        let required = chunk_size.checked_add(2).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "chunk size overflow")
+        })?;
+        if input.len() - pos < required {
+            return Ok(None);
+        }
+        if &input[pos + chunk_size..pos + chunk_size + 2] != b"\\r\\n" {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "missing CRLF after chunk payload",
+            ));
+        }
+        out.extend_from_slice(&input[pos..pos + chunk_size]);
+        pos += required;
+    }
 }
 
 fn find_header_end(buf: &[u8]) -> Option<usize> {
