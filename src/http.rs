@@ -247,31 +247,56 @@ async fn exchange(
 
     let mut content_length: Option<usize> = None;
     let mut chunked = false;
+    let mut invalid_framing = false;
     let mut conn_close = is_http10;
     let mut conn_keep_alive = false;
 
     for line in lines {
-        if let Some((name, val)) = line.split_once(':') {
-            let name = name.trim();
-            let val = val.trim();
-            if name.eq_ignore_ascii_case("content-length") {
-                if let Ok(len) = val.parse::<usize>() {
+        let (name, val) = line.split_once(':').ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "malformed HTTP header field")
+        })?;
+        let name = name.trim();
+        let val = val.trim();
+        if name.is_empty()
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+            || val.bytes().any(|b| (b < 0x20 && b != b'\\t') || b == 0x7f)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid HTTP header field",
+            ));
+        }
+
+        if name.eq_ignore_ascii_case("content-length") {
+            match val.parse::<usize>() {
+                Ok(len) if content_length.is_none() || content_length == Some(len) => {
                     content_length = Some(len);
                 }
-            } else if name.eq_ignore_ascii_case("transfer-encoding") {
-                if val.to_ascii_lowercase().contains("chunked") {
-                    chunked = true;
-                }
-            } else if name.eq_ignore_ascii_case("connection") {
-                let lower = val.to_ascii_lowercase();
-                if lower.contains("close") {
+                _ => invalid_framing = true,
+            }
+        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            if val.eq_ignore_ascii_case("chunked") && !chunked {
+                chunked = true;
+            } else {
+                invalid_framing = true;
+            }
+        } else if name.eq_ignore_ascii_case("connection") {
+            for token in val.split(',').map(str::trim) {
+                if token.eq_ignore_ascii_case("close") {
                     conn_close = true;
                 }
-                if lower.contains("keep-alive") {
+                if token.eq_ignore_ascii_case("keep-alive") {
                     conn_keep_alive = true;
                 }
             }
         }
+    }
+
+    if invalid_framing || (chunked && content_length.is_some()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "ambiguous or invalid HTTP message framing",
+        ));
     }
 
     let mut body_buf = buf.split_off(header_end + 4);
@@ -297,6 +322,10 @@ async fn exchange(
                 ));
             }
             body_buf.extend_from_slice(&tmp[..n]);
+        }
+        if body_buf.len() > len {
+            // Extra bytes cannot belong to this response and must not enter the pool.
+            keep_alive = false;
         }
         body_buf.truncate(len);
         body_buf
