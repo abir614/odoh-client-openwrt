@@ -1,0 +1,482 @@
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+const OWNER: &str = "abir614";
+const REPO: &str = "odoh-client-openwrt";
+const MAX_MANIFEST_BYTES: u64 = 16 * 1024;
+const MAX_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_BINARY_BYTES: u64 = 64 * 1024 * 1024;
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn create(path: PathBuf) -> io::Result<Self> {
+        fs::create_dir(&path)?;
+        #[cfg(unix)]
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+        Ok(Self(path))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+
+#[derive(Debug)]
+struct Manifest {
+    version: String,
+    tag: String,
+    asset: String,
+    sha256: String,
+}
+
+pub fn run() -> i32 {
+    match update() {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("[odoh-client] update failed: {error}");
+            1
+        }
+    }
+}
+
+fn update() -> Result<(), String> {
+    if !is_root() {
+        return Err("run 'odoh-client update' as root".to_string());
+    }
+
+    let executable = std::env::current_exe()
+        .map_err(|e| format!("cannot locate the running executable: {e}"))?;
+    if executable.file_name().and_then(|name| name.to_str()) != Some("odoh-client")
+        || executable.parent() != Some(Path::new("/usr/sbin"))
+    {
+        return Err(format!(
+            "refusing to replace unexpected executable path: {} (expected /usr/sbin/odoh-client)",
+            executable.display()
+        ));
+    }
+
+    let arch = target_asset_arch()
+        .ok_or_else(|| format!("no published updater build for target architecture '{}'", std::env::consts::ARCH))?;
+    let current_version = env!("CARGO_PKG_VERSION");
+
+    let pid = std::process::id();
+    let downloads = TempDir::create(PathBuf::from(format!("/tmp/odoh-client-update-{pid}")))
+        .map_err(|e| format!("cannot create private temporary directory: {e}"))?;
+
+    println!("[odoh-client] checking maintenance manifest for {arch}...");
+    let manifest = fetch_manifest(downloads.path(), arch)?;
+    if compare_versions(current_version, &manifest.version)? == std::cmp::Ordering::Greater {
+        return Err(format!(
+            "refusing downgrade from {current_version} to {}",
+            manifest.version
+        ));
+    }
+
+    let archive = downloads.path().join(&manifest.asset);
+    let download_url = format!(
+        "https://github.com/{OWNER}/{REPO}/releases/download/{}/{}",
+        manifest.tag, manifest.asset
+    );
+    fetch_url(&download_url, &archive)
+        .map_err(|e| format!("release download failed: {e}"))?;
+    check_file_size(&archive, MAX_ARCHIVE_BYTES, "release archive")?;
+
+    let actual_hash = sha256_file(&archive)?;
+    if !constant_time_hex_eq(&actual_hash, &manifest.sha256) {
+        return Err("downloaded archive SHA-256 does not match the signed-off manifest; refusing installation".to_string());
+    }
+
+    let current_hash = sha256_file(&executable)?;
+    if compare_versions(current_version, &manifest.version)? == std::cmp::Ordering::Equal
+        && constant_time_hex_eq(&current_hash, &manifest.sha256)
+    {
+        println!("[odoh-client] already up to date (v{current_version}, {arch})");
+        return Ok(());
+    }
+
+    let parent = executable
+        .parent()
+        .ok_or_else(|| "installed executable has no parent directory".to_string())?;
+    let install_tmp = TempDir::create(parent.join(format!(".odoh-client-update-{pid}")))
+        .map_err(|e| format!("cannot create same-filesystem staging directory: {e}"))?;
+    let new_binary = install_tmp.path().join("odoh-client.new");
+    let archive_member = format!(
+        "{}/odoh-client",
+        manifest.asset.trim_end_matches(".tar.gz")
+    );
+
+    extract_binary(&archive, &archive_member, &new_binary)?;
+    validate_elf(&new_binary, arch)?;
+    set_executable_permissions(&new_binary)?;
+
+    let backup = parent.join(".odoh-client.previous");
+    if let Ok(metadata) = fs::symlink_metadata(&backup) {
+        if !metadata.file_type().is_file() {
+            return Err("refusing to overwrite non-regular rollback path /usr/sbin/.odoh-client.previous".to_string());
+        }
+        fs::remove_file(&backup)
+            .map_err(|e| format!("cannot remove previous rollback file: {e}"))?;
+    }
+
+    fs::rename(&executable, &backup)
+        .map_err(|e| format!("cannot stage current executable for rollback: {e}"))?;
+    if let Err(error) = fs::rename(&new_binary, &executable) {
+        let _ = fs::rename(&backup, &executable);
+        return Err(format!("atomic executable replacement failed: {error}"));
+    }
+    sync_parent(parent);
+
+    println!(
+        "[odoh-client] installed v{}; restarting OpenWrt service...",
+        manifest.version
+    );
+    let restart = Command::new("/etc/init.d/odoh-client")
+        .arg("restart")
+        .status();
+
+    match restart {
+        Ok(status) if status.success() => {
+            println!(
+                "[odoh-client] update successful: v{} ({arch}); previous binary retained at {}",
+                manifest.version,
+                backup.display()
+            );
+            Ok(())
+        }
+        result => {
+            let detail = match result {
+                Ok(status) => format!("service restart exited with {status}"),
+                Err(error) => format!("could not restart service: {error}"),
+            };
+            let failed = parent.join(format!(".odoh-client.failed-{pid}"));
+            let _ = fs::rename(&executable, &failed);
+            if let Err(rollback_error) = fs::rename(&backup, &executable) {
+                let _ = fs::rename(&failed, &executable);
+                return Err(format!(
+                    "{detail}; automatic rollback also failed: {rollback_error}"
+                ));
+            }
+            sync_parent(parent);
+            let _ = Command::new("/etc/init.d/odoh-client").arg("restart").status();
+            Err(format!("{detail}; restored the previous binary"))
+        }
+    }
+}
+
+fn target_asset_arch() -> Option<&'static str> {
+    match std::env::consts::ARCH {
+        "x86_64" => Some("x86_64"),
+        "aarch64" => Some("aarch64"),
+        "arm" => Some("armv7"),
+        "mips" if cfg!(target_endian = "little") => Some("mipsel"),
+        "mips" if cfg!(target_endian = "big") => Some("mips"),
+        _ => None,
+    }
+}
+
+fn fetch_manifest(directory: &Path, arch: &str) -> Result<Manifest, String> {
+    let urls = [
+        format!(
+            "https://raw.githubusercontent.com/{OWNER}/{REPO}/main/update/stable.txt"
+        ),
+        format!(
+            "https://cdn.jsdelivr.net/gh/{OWNER}/{REPO}@main/update/stable.txt"
+        ),
+    ];
+    let mut errors = Vec::new();
+    for (index, url) in urls.iter().enumerate() {
+        let path = directory.join(format!("manifest-{index}.txt"));
+        match fetch_url(url, &path).and_then(|_| {
+            check_file_size(&path, MAX_MANIFEST_BYTES, "update manifest")
+                .map_err(|e| e.to_string())?;
+            let mut content = String::new();
+            File::open(&path)
+                .and_then(|mut file| file.read_to_string(&mut content))
+                .map_err(|e| format!("cannot read update manifest: {e}"))?;
+            parse_manifest(&content, arch)
+        }) {
+            Ok(manifest) => return Ok(manifest),
+            Err(error) => errors.push(format!("{url}: {error}")),
+        }
+    }
+    Err(format!(
+        "could not retrieve a valid update manifest from either source ({})",
+        errors.join("; ")
+    ))
+}
+
+fn parse_manifest(input: &str, arch: &str) -> Result<Manifest, String> {
+    let mut fields = std::collections::BTreeMap::new();
+    for (line_number, raw) in input.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (key, value) = line
+            .split_once('=')
+            .ok_or_else(|| format!("invalid manifest line {}", line_number + 1))?;
+        if value.is_empty() || fields.insert(key.trim().to_string(), value.trim().to_string()).is_some() {
+            return Err(format!("empty or duplicate manifest field on line {}", line_number + 1));
+        }
+    }
+
+    let version = fields.get("version").cloned().ok_or("manifest lacks version")?;
+    parse_version(&version)?;
+    let tag = fields.get("tag").cloned().ok_or("manifest lacks tag")?;
+    if tag != format!("v{version}") {
+        return Err("manifest tag does not match its version".to_string());
+    }
+    let asset = fields
+        .get(&format!("asset.{arch}"))
+        .cloned()
+        .ok_or_else(|| format!("manifest has no asset for {arch}"))?;
+    let expected_asset = format!("odoh-client-v{version}-openwrt-{arch}.tar.gz");
+    if asset != expected_asset {
+        return Err("manifest asset name is not the expected architecture-specific filename".to_string());
+    }
+    let sha256 = fields
+        .get(&format!("sha256.{arch}"))
+        .cloned()
+        .ok_or_else(|| format!("manifest has no SHA-256 for {arch}"))?;
+    if sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("manifest contains an invalid SHA-256 digest".to_string());
+    }
+
+    Ok(Manifest {
+        version,
+        tag,
+        asset,
+        sha256: sha256.to_ascii_lowercase(),
+    })
+}
+
+fn parse_version(version: &str) -> Result<(u64, u64, u64), String> {
+    let mut parts = version.split('.');
+    let major = parts.next().ok_or("invalid version")?.parse().map_err(|_| "invalid major version")?;
+    let minor = parts.next().ok_or("invalid version")?.parse().map_err(|_| "invalid minor version")?;
+    let patch = parts.next().ok_or("invalid version")?.parse().map_err(|_| "invalid patch version")?;
+    if parts.next().is_some() {
+        return Err("version must be MAJOR.MINOR.PATCH".to_string());
+    }
+    Ok((major, minor, patch))
+}
+
+fn compare_versions(left: &str, right: &str) -> Result<std::cmp::Ordering, String> {
+    Ok(parse_version(left)?.cmp(&parse_version(right)?))
+}
+
+fn fetch_url(url: &str, destination: &Path) -> Result<(), String> {
+    if !url.starts_with("https://") {
+        return Err("refusing non-HTTPS update URL".to_string());
+    }
+    let _ = fs::remove_file(destination);
+    let uclient = Command::new("uclient-fetch")
+        .arg("-O")
+        .arg(destination)
+        .arg(url)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if matches!(uclient, Ok(status) if status.success()) {
+        return Ok(());
+    }
+
+    let _ = fs::remove_file(destination);
+    let wget = Command::new("wget")
+        .arg("-O")
+        .arg(destination)
+        .arg(url)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if matches!(wget, Ok(status) if status.success()) {
+        Ok(())
+    } else {
+        Err("neither uclient-fetch nor wget could retrieve the HTTPS resource".to_string())
+    }
+}
+
+fn check_file_size(path: &Path, maximum: u64, label: &str) -> Result<(), String> {
+    let size = fs::metadata(path)
+        .map_err(|e| format!("cannot inspect {label}: {e}"))?
+        .len();
+    if size == 0 || size > maximum {
+        return Err(format!("{label} size {size} is outside the allowed range"));
+    }
+    Ok(())
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let output = Command::new("sha256sum")
+        .arg(path)
+        .output()
+        .map_err(|e| format!("sha256sum is required to verify updates: {e}"))?;
+    if !output.status.success() {
+        return Err("sha256sum failed".to_string());
+    }
+    let value = String::from_utf8_lossy(&output.stdout);
+    let digest = value.split_whitespace().next().unwrap_or_default();
+    if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("sha256sum returned an invalid digest".to_string());
+    }
+    Ok(digest.to_ascii_lowercase())
+}
+
+fn constant_time_hex_eq(left: &str, right: &str) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    left.bytes()
+        .zip(right.bytes())
+        .fold(0u8, |difference, (a, b)| difference | (a ^ b))
+        == 0
+}
+
+fn extract_binary(archive: &Path, member: &str, destination: &Path) -> Result<(), String> {
+    let output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)
+        .map_err(|e| format!("cannot create staged executable: {e}"))?;
+    let status = Command::new("tar")
+        .arg("-xOzf")
+        .arg(archive)
+        .arg(member)
+        .stdout(Stdio::from(output))
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| format!("tar is required to unpack the update: {e}"))?;
+    if !status.success() {
+        let _ = fs::remove_file(destination);
+        return Err("archive does not contain the expected executable".to_string());
+    }
+    check_file_size(destination, MAX_BINARY_BYTES, "new executable")?;
+    Ok(())
+}
+
+fn validate_elf(path: &Path, arch: &str) -> Result<(), String> {
+    let mut file = File::open(path).map_err(|e| format!("cannot read staged executable: {e}"))?;
+    let mut header = [0u8; 20];
+    file.read_exact(&mut header)
+        .map_err(|e| format!("staged executable has a truncated ELF header: {e}"))?;
+    if &header[..4] != b"\x7fELF" {
+        return Err("downloaded executable is not an ELF binary".to_string());
+    }
+    let little_endian = match header[5] {
+        1 => true,
+        2 => false,
+        _ => return Err("ELF binary has invalid byte order".to_string()),
+    };
+    let machine = if little_endian {
+        u16::from_le_bytes([header[18], header[19]])
+    } else {
+        u16::from_be_bytes([header[18], header[19]])
+    };
+    let expected_machine = match arch {
+        "x86_64" => 62,
+        "aarch64" => 183,
+        "armv7" => 40,
+        "mips" | "mipsel" => 8,
+        _ => return Err("unsupported executable architecture".to_string()),
+    };
+    if machine != expected_machine {
+        return Err(format!("ELF machine type {machine} does not match {arch}"));
+    }
+    if (arch == "mipsel" && !little_endian) || (arch == "mips" && little_endian) {
+        return Err("ELF byte order does not match the selected MIPS architecture".to_string());
+    }
+    Ok(())
+}
+
+fn set_executable_permissions(path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("cannot set executable permissions: {e}"))?;
+    }
+    Ok(())
+}
+
+fn sync_parent(parent: &Path) {
+    if let Ok(directory) = File::open(parent) {
+        let _ = directory.sync_all();
+    }
+}
+
+fn is_root() -> bool {
+    if let Ok(status) = fs::read_to_string("/proc/self/status") {
+        if let Some(uid_line) = status.lines().find(|line| line.starts_with("Uid:")) {
+            return uid_line
+                .split_whitespace()
+                .nth(2)
+                .and_then(|uid| uid.parse::<u32>().ok())
+                == Some(0);
+        }
+    }
+    Command::new("id")
+        .arg("-u")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim() == "0")
+        .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_architecture_specific_manifest() {
+        let text = "version=0.1.5\ntag=v0.1.5\nasset.mipsel=odoh-client-v0.1.5-openwrt-mipsel.tar.gz\nsha256.mipsel=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n";
+        let manifest = parse_manifest(text, "mipsel").unwrap();
+        assert_eq!(manifest.version, "0.1.5");
+        assert_eq!(manifest.tag, "v0.1.5");
+        assert_eq!(manifest.asset, "odoh-client-v0.1.5-openwrt-mipsel.tar.gz");
+    }
+
+    #[test]
+    fn rejects_manifest_path_injection_and_invalid_digest() {
+        let unsafe_asset = "version=0.1.5\ntag=v0.1.5\nasset.mips=../../evil.tar.gz\nsha256.mips=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n";
+        assert!(parse_manifest(unsafe_asset, "mips").is_err());
+        let invalid_hash = "version=0.1.5\ntag=v0.1.5\nasset.mips=odoh-client-v0.1.5-openwrt-mips.tar.gz\nsha256.mips=xyz\n";
+        assert!(parse_manifest(invalid_hash, "mips").is_err());
+    }
+
+    #[test]
+    fn rejects_duplicate_manifest_keys() {
+        let text = "version=0.1.5\nversion=0.1.6\ntag=v0.1.5\nasset.mips=odoh-client-v0.1.5-openwrt-mips.tar.gz\nsha256.mips=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n";
+        assert!(parse_manifest(text, "mips").is_err());
+    }
+
+    #[test]
+    fn version_comparison_is_semantic() {
+        assert_eq!(compare_versions("0.1.5", "0.1.5").unwrap(), std::cmp::Ordering::Equal);
+        assert_eq!(compare_versions("0.1.5", "1.0.0").unwrap(), std::cmp::Ordering::Less);
+        assert_eq!(compare_versions("1.0.0", "0.1.5").unwrap(), std::cmp::Ordering::Greater);
+    }
+
+    #[test]
+    fn digest_comparison_is_case_insensitive_and_constant_time() {
+        assert!(constant_time_hex_eq(
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ));
+        assert!(!constant_time_hex_eq(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        ));
+    }
+}
