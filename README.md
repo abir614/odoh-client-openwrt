@@ -27,7 +27,7 @@ A lightweight, **pure-Rust** [Oblivious DNS over HTTPS (ODoH / RFC 9230)](https:
   - **The bundled [cloudflare-worker/worker.js](cloudflare-worker/worker.js) is legacy and must not be deployed for new production use**; it uses the old key-storage design. Use the maintained encrypted-KV Worker in [ODoH-KEY-GEN](https://github.com/abir614/ODoH-KEY-GEN) instead.
 - **Automatic `ObliviousDoHConfigs` management**:
   - Fetches `/.well-known/odohconfigs` on startup and refreshes periodically (or on HTTP 401 / decryption failure).
-  - Supports `--odoh-config-hex` for static target configs.
+  - Supports `--odoh-config-hex` for static target configs; static config and `--proxy-ip`/`--target-ip` overrides require exactly one configured upstream.
 - **Local UDP & TCP DNS listener**:
   - Defaults to `127.0.0.1:5650` (add more `--listen` addresses for extra listener threads). Let `dnsmasq` handle DNS caching.
 - **OpenWrt `procd` + UCI integration**:
