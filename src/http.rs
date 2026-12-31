@@ -259,7 +259,7 @@ async fn exchange(
         let val = val.trim();
         if name.is_empty()
             || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
-            || val.bytes().any(|b| (b < 0x20 && b != b'\\t') || b == 0x7f)
+            || val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
