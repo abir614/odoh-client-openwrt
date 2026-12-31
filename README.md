@@ -14,6 +14,10 @@ A lightweight, **pure-Rust** [Oblivious DNS over HTTPS (ODoH / RFC 9230)](https:
   - Bounded in-flight DNS queries (default 16, maximum 256), TCP connections (maximum 16), UDP datagrams, HTTP headers/bodies, and idle TLS pools
   - Custom lightweight HTTP/1.1 keep-alive client (`MAX_IDLE_CONNS = 2` per proxy, `0` for hourly config fetches, no heavy `reqwest`/`hyper` dependency tree)
   - Release profile tuned for pure-Rust crypto speed (`opt-level = 3`, LTO, `codegen-units = 1`, `panic = "abort"`, stripped)
+- **ODoH config-discovery privacy limitation**:
+  - By default, the client fetches the target's public ODoH configuration directly over HTTPS. The target therefore sees the client's IP during configuration refresh, although the request contains only public-key configuration and no DNS question.
+  - For deployments where this metadata matters, supply configuration out-of-band with `--odoh-config-hex` (rotation then becomes an operator responsibility) or route the client through a separate VPN/privacy egress. The client does not currently implement a dedicated proxy for config discovery.
+
 - **Explicit bootstrap DNS with a 5-min cache**:
   - Resolves only the relay and target endpoint hostnames over the configured bootstrap servers (`--bootstrap`), or uses static IP overrides (`--proxy-ip`, `--target-ip`).
   - Bootstrap lookups use ordinary UDP DNS and therefore reveal the relay/target hostnames to those bootstrap resolvers, but never send the DNS question being forwarded. The client now fails closed if bootstrap DNS is missing; it does not silently fall back to the system resolver, avoiding resolver loops and hidden DNS leaks.
