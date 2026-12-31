@@ -361,6 +361,11 @@ fn ensure_leading_slash(s: &str) -> String {
 
 /// Parses `https://host[:port][/path]` or bare `host[:port][/path]`.
 pub fn parse_https_url(raw: &str) -> Result<Endpoint, String> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace()) {
+        return Err("URL must not be empty or contain whitespace/control characters".to_string());
+    }
+
     let without_scheme = if let Some(rest) = raw.strip_prefix("https://") {
         rest
     } else if raw.contains("://") {
@@ -371,23 +376,31 @@ pub fn parse_https_url(raw: &str) -> Result<Endpoint, String> {
 
     let (authority, path) = match without_scheme.find('/') {
         Some(idx) => {
-            let (a, p) = without_scheme.split_at(idx);
-            let p = p.split('?').next().unwrap_or(p);
-            (a, if p.is_empty() { "/" } else { p })
+            let (authority, path) = without_scheme.split_at(idx);
+            (authority, path)
         }
         None => (without_scheme, "/dns-query"),
     };
 
-    if authority.is_empty() {
-        return Err("empty host".to_string());
+    if authority.is_empty() || authority.contains('@') || authority.contains('?') || authority.contains('#') {
+        return Err("invalid URL authority".to_string());
+    }
+    if path.contains('?') || path.contains('#') {
+        return Err("URL query strings and fragments are not supported in endpoint paths".to_string());
+    }
+    if !path.starts_with('/')
+        || !path.bytes().all(|b| (0x21..=0x7e).contains(&b))
+    {
+        return Err("endpoint path must be an absolute visible-ASCII path".to_string());
     }
 
     let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
-        // IPv6 literal: [::1]:443 or [::1]
         let end = rest
             .find(']')
             .ok_or_else(|| "unclosed '[' in IPv6 host".to_string())?;
         let ipv6 = &rest[..end];
+        ipv6.parse::<std::net::Ipv6Addr>()
+            .map_err(|_| "invalid IPv6 address literal".to_string())?;
         let after = &rest[end + 1..];
         let port = if let Some(p) = after.strip_prefix(':') {
             p.parse::<u16>()
@@ -399,6 +412,9 @@ pub fn parse_https_url(raw: &str) -> Result<Endpoint, String> {
         };
         (ipv6.to_string(), port)
     } else if let Some((h, p)) = authority.rsplit_once(':') {
+        if h.contains(':') {
+            return Err("IPv6 literals must be enclosed in brackets".to_string());
+        }
         let port = p
             .parse::<u16>()
             .map_err(|e| format!("invalid port '{p}': {e}"))?;
@@ -407,8 +423,25 @@ pub fn parse_https_url(raw: &str) -> Result<Endpoint, String> {
         (authority.to_string(), 443)
     };
 
-    if host.is_empty() {
-        return Err("empty host".to_string());
+    if port == 0 {
+        return Err("port must be between 1 and 65535".to_string());
+    }
+    if host.is_empty() || host.len() > 253 {
+        return Err("invalid hostname length".to_string());
+    }
+    if host.parse::<IpAddr>().is_err() {
+        let dns_host = host.strip_suffix('.').unwrap_or(&host);
+        if dns_host.is_empty()
+            || dns_host.split('.').any(|label| {
+                label.is_empty()
+                    || label.len() > 63
+                    || label.starts_with('-')
+                    || label.ends_with('-')
+                    || !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+        {
+            return Err(format!("invalid DNS hostname '{host}'"));
+        }
     }
 
     Ok(Endpoint {
