@@ -601,6 +601,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn chunked_parser_rejects_oversized_chunks_before_reading_payload() {
+        let (mut writer, mut reader) = tokio::io::duplex(64);
+        let size_line = format!("{:x}\r\n", MAX_BODY_BYTES + 1);
+        writer.write_all(size_line.as_bytes()).await.unwrap();
+        let err = read_chunked_body(&mut reader, &mut Vec::new()).await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[tokio::test]
+    async fn chunked_parser_rejects_malformed_trailers() {
+        let (mut writer, mut reader) = tokio::io::duplex(64);
+        writer.write_all(b"0\r\nmalformed\r\n\r\n").await.unwrap();
+        let err = read_chunked_body(&mut reader, &mut Vec::new()).await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[tokio::test]
     async fn chunked_parser_rejects_bad_payload_delimiter() {
         let (mut writer, mut reader) = tokio::io::duplex(64);
         writer.write_all(b"1\r\nx!!0\r\n\r\n").await.unwrap();
