@@ -530,7 +530,7 @@ UPSTREAMS (round-robin load balancing with automatic failover):
     -u, --upstream <PROXY,TARGET>  Repeatable relay+target pair, e.g.:
                                    https://relay.example.com/dns-query,odoh.cloudflare-dns.com
                                    If omitted (and --proxy not set), defaults to 2 built-in pairs:
-                                     1) https://odoh-relay.edgecompute.app/dns-query,odoh.cloudflare-dns.com
+                                     1) https://odoh-relay.edgecompute.app/,odoh.cloudflare-dns.com
                                      2) https://odoh-relay.numa.rs/relay,odoh.cloudflare-dns.com
     -p, --proxy <URL>              Legacy single-upstream proxy HTTPS URL
     -t, --target-host <HOST>       Legacy single-upstream target host [default: odoh.cloudflare-dns.com]
