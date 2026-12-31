@@ -378,8 +378,11 @@ fn extract_binary(archive: &Path, member: &str, destination: &Path) -> Result<()
         .take()
         .ok_or_else(|| "cannot capture tar output".to_string())?;
     let mut output = output;
-    let copied = io::copy(&mut stdout.by_ref().take(MAX_BINARY_BYTES + 1), &mut output)
+    let mut limited = stdout.take(MAX_BINARY_BYTES + 1);
+    let copied = io::copy(&mut limited, &mut output)
         .map_err(|e| format!("cannot extract staged executable: {e}"))?;
+    drop(limited);
+    drop(stdout);
     if copied > MAX_BINARY_BYTES {
         let _ = child.kill();
         let _ = child.wait();
@@ -387,7 +390,6 @@ fn extract_binary(archive: &Path, member: &str, destination: &Path) -> Result<()
         return Err("extracted executable exceeds the maximum allowed size".to_string());
     }
     output.sync_all().map_err(|e| format!("cannot sync staged executable: {e}"))?;
-    drop(stdout);
     let status = child.wait().map_err(|e| format!("cannot wait for tar: {e}"))?;
     if !status.success() {
         let _ = fs::remove_file(destination);
