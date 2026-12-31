@@ -171,6 +171,7 @@ fn update() -> Result<(), String> {
                     "{detail}; automatic rollback also failed: {rollback_error}"
                 ));
             }
+            let _ = fs::remove_file(&failed);
             sync_parent(parent);
             let _ = Command::new("/etc/init.d/odoh-client").arg("restart").status();
             Err(format!("{detail}; restored the previous binary"))
@@ -191,6 +192,9 @@ fn target_asset_arch() -> Option<&'static str> {
 
 fn fetch_manifest(directory: &Path, arch: &str) -> Result<Manifest, String> {
     let urls = [
+        format!(
+            "https://github.com/{OWNER}/{REPO}/releases/latest/download/UPDATE-MANIFEST.txt"
+        ),
         format!(
             "https://raw.githubusercontent.com/{OWNER}/{REPO}/main/update/stable.txt"
         ),
