@@ -373,7 +373,7 @@ fn extract_binary(archive: &Path, member: &str, destination: &Path) -> Result<()
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("tar is required to unpack the update: {e}"))?;
-    let mut stdout = child
+    let stdout = child
         .stdout
         .take()
         .ok_or_else(|| "cannot capture tar output".to_string())?;
@@ -382,7 +382,6 @@ fn extract_binary(archive: &Path, member: &str, destination: &Path) -> Result<()
     let copied = io::copy(&mut limited, &mut output)
         .map_err(|e| format!("cannot extract staged executable: {e}"))?;
     drop(limited);
-    drop(stdout);
     if copied > MAX_BINARY_BYTES {
         let _ = child.kill();
         let _ = child.wait();
