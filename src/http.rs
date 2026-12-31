@@ -2,7 +2,7 @@ use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Mutex, RwLock};
 use tokio::time::timeout;
@@ -354,8 +354,8 @@ async fn exchange(
     Ok((HttpResponse { status, body }, keep_alive))
 }
 
-async fn read_chunked_body(
-    stream: &mut TlsStream<TcpStream>,
+async fn read_chunked_body<R: AsyncRead + Unpin>(
+    stream: &mut R,
     pending: &mut Vec<u8>,
 ) -> io::Result<(Vec<u8>, bool)> {
     let mut out = Vec::new();
@@ -411,8 +411,8 @@ async fn read_chunked_body(
     }
 }
 
-async fn read_crlf_line(
-    stream: &mut TlsStream<TcpStream>,
+async fn read_crlf_line<R: AsyncRead + Unpin>(
+    stream: &mut R,
     pending: &mut Vec<u8>,
     max_len: usize,
 ) -> io::Result<Vec<u8>> {
@@ -446,8 +446,8 @@ async fn read_crlf_line(
     }
 }
 
-async fn read_pending_bytes(
-    stream: &mut TlsStream<TcpStream>,
+async fn read_pending_bytes<R: AsyncRead + Unpin>(
+    stream: &mut R,
     pending: &mut Vec<u8>,
     required: usize,
 ) -> io::Result<()> {
@@ -572,6 +572,40 @@ mod tests {
     fn crlf_search_handles_split_delimiters() {
         assert_eq!(find_crlf(b"line\r\nrest"), Some(4));
         assert_eq!(find_crlf(b"line\r"), None);
+    }
+
+    #[tokio::test]
+    async fn chunked_parser_consumes_split_trailers() {
+        let (mut writer, mut reader) = tokio::io::duplex(64);
+        let writer_task = tokio::spawn(async move {
+            writer.write_all(b"4\r").await.unwrap();
+            tokio::task::yield_now().await;
+            writer.write_all(b"\nWiki\r\n0\r\nX-Test:").await.unwrap();
+            tokio::task::yield_now().await;
+            writer.write_all(b" value\r\n\r\n").await.unwrap();
+        });
+
+        let (body, reusable) = read_chunked_body(&mut reader, &mut Vec::new()).await.unwrap();
+        writer_task.await.unwrap();
+        assert_eq!(body, b"Wiki");
+        assert!(reusable);
+    }
+
+    #[tokio::test]
+    async fn chunked_parser_marks_extra_bytes_non_reusable() {
+        let (mut writer, mut reader) = tokio::io::duplex(64);
+        writer.write_all(b"0\r\n\r\nextra").await.unwrap();
+        let (body, reusable) = read_chunked_body(&mut reader, &mut Vec::new()).await.unwrap();
+        assert!(body.is_empty());
+        assert!(!reusable);
+    }
+
+    #[tokio::test]
+    async fn chunked_parser_rejects_bad_payload_delimiter() {
+        let (mut writer, mut reader) = tokio::io::duplex(64);
+        writer.write_all(b"1\r\nx!!0\r\n\r\n").await.unwrap();
+        let err = read_chunked_body(&mut reader, &mut Vec::new()).await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]
