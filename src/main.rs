@@ -202,7 +202,7 @@ async fn wait_for_signal_or_listener_exit(
             }
             _ = sigterm.recv() => return Ok(true),
             _ = poll.tick() => {
-                if handles.iter().any(thread::JoinHandle::is_finished) {
+                if handles.iter().any(|handle| handle.is_finished()) {
                     return Ok(false);
                 }
             }
