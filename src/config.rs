@@ -305,6 +305,16 @@ impl Config {
             }
         }
 
+        if !valid_request_path(&target_config_path)
+            || cfg.upstreams.iter().any(|u| {
+                !valid_request_path(&u.proxy.path)
+                    || !valid_request_path(&u.target_path)
+                    || !valid_request_path(&u.target_config_path)
+            })
+        {
+            return Err("configured HTTP endpoint paths must be absolute visible-ASCII paths without query strings or fragments".to_string());
+        }
+
         if cfg.listen.len() > MAX_LISTENERS {
             return Err(format!("at most {MAX_LISTENERS} listeners may be configured"));
         }
@@ -349,6 +359,13 @@ fn parse_upstream(raw: &str, target_config_path: &str) -> Result<Upstream, Strin
         proxy_ip: None,
         target_ip: None,
     })
+}
+
+fn valid_request_path(path: &str) -> bool {
+    path.starts_with('/')
+        && path
+            .bytes()
+            .all(|b| (0x21..=0x7e).contains(&b) && b != b'?' && b != b'#')
 }
 
 fn ensure_leading_slash(s: &str) -> String {
