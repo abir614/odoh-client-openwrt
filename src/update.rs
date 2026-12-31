@@ -148,7 +148,11 @@ fn update() -> Result<(), String> {
     let restart = Command::new("/etc/init.d/odoh-client")
         .arg("restart")
         .status();
-    let service_started = matches!(restart, Ok(status) if status.success())
+    let restart_succeeded = restart
+        .as_ref()
+        .map(|status| status.success())
+        .unwrap_or(false);
+    let service_started = restart_succeeded
         && wait_for_service(&executable, Duration::from_secs(8));
 
     if service_started {
