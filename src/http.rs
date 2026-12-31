@@ -87,12 +87,15 @@ impl HttpsClient {
         content_type: Option<&str>,
         body: Option<&[u8]>,
     ) -> Vec<u8> {
-        let host_header = if self.port == 443 {
-            self.host.clone()
-        } else if self.host.contains(':') {
-            format!("[{}]:{}", self.host, self.port)
+        let authority = if self.host.contains(':') {
+            format!("[{}]", self.host)
         } else {
-            format!("{}:{}", self.host, self.port)
+            self.host.clone()
+        };
+        let host_header = if self.port == 443 {
+            authority
+        } else {
+            format!("{authority}:{}", self.port)
         };
 
         let conn_hdr = if self.max_idle == 0 {
