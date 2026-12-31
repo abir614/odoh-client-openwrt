@@ -82,7 +82,7 @@ Legacy single-upstream flags (`--proxy` + `--target-host`) are still supported. 
    scp openwrt/odoh-client.init root@192.168.1.1:/etc/init.d/odoh-client
    scp openwrt/odoh-client.config root@192.168.1.1:/etc/config/odoh-client
    ```
-2. Edit `/etc/config/odoh-client` and set your **ODoH proxy** URL (for real privacy, use a proxy operated by a different entity than your target resolver).
+2. Edit `/etc/config/odoh-client` and set your **ODoH proxy** URL (for real privacy, use a proxy operated by a different entity than your target resolver). The sample OpenWrt config listens on `127.0.0.1:5300` to avoid colliding with local DoH bootstrap listeners; it uses `127.0.0.1:5650` and `127.0.0.1:5660` for bootstrap DNS. Those must be separate local DNS-forwarder ports, not dnsmasq or the ODoH listener itself, or you can create a resolver loop.
 3. Enable and start the service:
    ```sh
    chmod +x /usr/sbin/odoh-client /etc/init.d/odoh-client
@@ -92,7 +92,7 @@ Legacy single-upstream flags (`--proxy` + `--target-host`) are still supported. 
 4. Point `dnsmasq` at `odoh-client`:
    ```sh
    uci -q delete dhcp.@dnsmasq[0].server
-   uci add_list dhcp.@dnsmasq[0].server='127.0.0.1#5650'
+   uci add_list dhcp.@dnsmasq[0].server='127.0.0.1#5300'
    uci set dhcp.@dnsmasq[0].noresolv='1'
    uci commit dhcp
    /etc/init.d/dnsmasq restart
