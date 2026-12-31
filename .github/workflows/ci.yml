@@ -31,20 +31,36 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      - name: Generate dependency lockfile if absent
+        run: |
+          if [ ! -f Cargo.lock ]; then cargo generate-lockfile; fi
+
+      - name: Upload dependency lockfile
+        uses: actions/upload-artifact@v4
+        with:
+          name: cargo-lockfile
+          path: Cargo.lock
+          if-no-files-found: error
+
+      - name: Audit dependency advisories
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 
       - name: Test RustCrypto TLS backend
-        run: cargo test --all-targets
+        run: cargo test --locked --all-targets
 
       - name: Test ring TLS backend
-        run: cargo test --all-targets --no-default-features --features tls-ring
+        run: cargo test --locked --all-targets --no-default-features --features tls-ring
 
       - name: Run Clippy (RustCrypto)
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Run Clippy (ring)
-        run: cargo clippy --all-targets --no-default-features --features tls-ring -- -D warnings
+        run: cargo clippy --locked --all-targets --no-default-features --features tls-ring -- -D warnings
 
       - name: Build release binary (ring)
-        run: cargo build --release --no-default-features --features tls-ring
+        run: cargo build --locked --release --no-default-features --features tls-ring
