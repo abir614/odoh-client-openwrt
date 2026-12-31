@@ -14,7 +14,7 @@ use crate::tls::server_name;
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 128 * 1024;
-const MAX_IDLE_CONNS: usize = 4;
+const MAX_IDLE_CONNS: usize = 2;
 const DNS_CACHE_TTL: Duration = Duration::from_secs(300);
 
 pub struct HttpResponse {
