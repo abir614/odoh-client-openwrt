@@ -493,18 +493,25 @@ fn parse_status_code(status_line: &str) -> io::Result<u16> {
     let version = parts.next().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidData, "missing HTTP version in status line")
     })?;
-    if !version.starts_with("HTTP/") {
+    if version != "HTTP/1.0" && version != "HTTP/1.1" {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "invalid HTTP version in status line",
+            "unsupported HTTP version in status line",
         ));
     }
     let code_str = parts.next().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidData, "missing HTTP status code")
     })?;
-    code_str
+    let code = code_str
         .parse::<u16>()
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid HTTP status code"))
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid HTTP status code"))?;
+    if !(100..=599).contains(&code) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "HTTP status code outside valid range",
+        ));
+    }
+    Ok(code)
 }
 
 /// Percent-encodes a URL query parameter value (RFC 3986 unreserved characters kept raw).
