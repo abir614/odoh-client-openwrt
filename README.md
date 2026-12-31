@@ -121,7 +121,7 @@ The updater requires OpenWrt's `uclient-fetch` (with certificate validation), `c
 
 **Version policy:** routine fixes rebuild and replace the assets attached to the existing `v0.1.5` release. They do not create a new version or tag. The manual release workflow offers only a maintenance rebuild or a new major version. The updater can therefore install a same-version maintenance binary when its digest differs, without treating it as a downgrade.
 
-**Mirror and trust:** the manifest has a GitHub Release download URL, a GitHub Raw URL, and a jsDelivr mirror. Release binaries are downloaded from GitHub's release CDN, not from an unknown third-party binary proxy. SHA-256 protects against corruption or mismatched downloads; the manifest and binary still share the repository/release trust root, so this is not a detached cryptographic signature.
+**Mirror and trust:** the manifest has a GitHub Release download URL, a GitHub Raw URL, and a jsDelivr mirror. Release binaries are downloaded from GitHub's release CDN, not from an unknown third-party binary proxy. SHA-256 protects against corruption or mismatched downloads; the manifest and binary still share the repository/release trust root, so this is not a detached cryptographic signature. Running `odoh-client update` contacts GitHub and may contact jsDelivr; those services can see the router's public egress IP. Update metadata and downloads are separate from ODoH and are not anonymized by the DNS relay.
 
 ## Architecture
 
