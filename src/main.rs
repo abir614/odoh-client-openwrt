@@ -6,6 +6,7 @@ mod http;
 mod odoh;
 mod server;
 mod tls;
+mod update;
 
 use std::net::SocketAddr;
 use std::process::ExitCode;
@@ -22,6 +23,15 @@ use crate::server::{run_tcp_server, run_udp_server};
 const MAX_TCP_CONNECTIONS: usize = 16;
 
 fn main() -> ExitCode {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("update") {
+        if args.next().is_some() {
+            eprintln!("usage: odoh-client update");
+            return ExitCode::FAILURE;
+        }
+        return ExitCode::from(update::run() as u8);
+    }
+
     let cfg = match Config::from_args() {
         Ok(Some(c)) => c,
         Ok(None) => return ExitCode::SUCCESS,
