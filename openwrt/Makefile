@@ -17,6 +17,7 @@ define Package/odoh-client
   SUBMENU:=IP Addresses and Names
   TITLE:=Pure-Rust Oblivious DoH (ODoH / RFC 9230) client
   URL:=https://www.rfc-editor.org/rfc/rfc9230
+  DEPENDS:=+uclient-fetch +ca-bundle
 endef
 
 define Package/odoh-client/description
