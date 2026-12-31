@@ -110,6 +110,8 @@ Run the updater manually as root on OpenWrt:
 odoh-client update
 ```
 
+**One-time bootstrap:** the already-published v0.1.5 archives predate this updater. Install the first rebuilt v0.1.5 maintenance archive manually once; subsequent same-version maintenance builds can be installed with this command.
+
 The updater:
 - Retrieves the approved update manifest from the latest GitHub Release asset first, then falls back to `raw.githubusercontent.com` and jsDelivr.
 - Does not call the GitHub REST API and therefore does not consume its unauthenticated API request quota.
