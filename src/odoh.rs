@@ -422,3 +422,28 @@ impl QueryError {
         }
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn padding_aligns_complete_odoh_plaintext_to_block_size() {
+        for dns_len in [0usize, 1, 12, 31, 124, 125, 512, 4096, 65535] {
+            let padding = block_pad_len(dns_len, 128);
+            assert_eq!((dns_len + 4 + padding) % 128, 0);
+            assert!(padding < 128);
+        }
+    }
+
+    #[test]
+    fn zero_padding_disables_alignment() {
+        assert_eq!(block_pad_len(12, 0), 0);
+    }
+
+    #[test]
+    fn already_aligned_plaintext_needs_no_padding() {
+        assert_eq!(block_pad_len(124, 128), 0);
+    }
+}
