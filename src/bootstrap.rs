@@ -302,36 +302,64 @@ fn decode_dns_name(pkt: &[u8], start: usize) -> io::Result<(String, usize)> {
     }
 }
 
-fn skip_dns_name(pkt: &[u8], mut pos: usize) -> io::Result<usize> {
-    let mut jumps = 0u8;
-    loop {
-        if pos >= pkt.len() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "truncated DNS name",
-            ));
+fn skip_dns_name(pkt: &[u8], pos: usize) -> io::Result<usize> {
+    decode_dns_name(pkt, pos).map(|(_, end)| end)
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn response(host: &str, qtype: u16) -> Vec<u8> {
+        let query = build_dns_query(0x1234, host, qtype).unwrap();
+        let mut pkt = Vec::new();
+        pkt.extend_from_slice(&0x1234u16.to_be_bytes());
+        pkt.extend_from_slice(&0x8180u16.to_be_bytes());
+        pkt.extend_from_slice(&1u16.to_be_bytes());
+        pkt.extend_from_slice(&1u16.to_be_bytes());
+        pkt.extend_from_slice(&[0, 0, 0, 0]);
+        pkt.extend_from_slice(&query[12..]);
+        pkt.extend_from_slice(&[0xc0, 0x0c]);
+        pkt.extend_from_slice(&qtype.to_be_bytes());
+        pkt.extend_from_slice(&1u16.to_be_bytes());
+        pkt.extend_from_slice(&60u32.to_be_bytes());
+        if qtype == 1 {
+            pkt.extend_from_slice(&4u16.to_be_bytes());
+            pkt.extend_from_slice(&[1, 2, 3, 4]);
+        } else {
+            pkt.extend_from_slice(&16u16.to_be_bytes());
+            pkt.extend_from_slice(&[0; 16]);
         }
-        let len = pkt[pos];
-        if len == 0 {
-            return Ok(pos + 1);
-        }
-        if len & 0xC0 == 0xC0 {
-            // Compression pointer ends the name at this 2-byte field.
-            if pos + 2 > pkt.len() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "truncated DNS compression pointer",
-                ));
-            }
-            jumps += 1;
-            if jumps > 16 {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "DNS name compression loop",
-                ));
-            }
-            return Ok(pos + 2);
-        }
-        pos += 1 + len as usize;
+        pkt
+    }
+
+    #[test]
+    fn accepts_matching_bootstrap_dns_answer() {
+        let pkt = response("example.com", 1);
+        assert_eq!(
+            parse_dns_answer(&pkt, 0x1234, 1, "example.com").unwrap(),
+            Some(IpAddr::V4(Ipv4Addr::new(1, 2, 3, 4)))
+        );
+    }
+
+    #[test]
+    fn rejects_question_name_mismatch() {
+        let pkt = response("example.com", 1);
+        assert!(parse_dns_answer(&pkt, 0x1234, 1, "other.example").is_err());
+    }
+
+    #[test]
+    fn rejects_wrong_transaction_id_and_truncated_flag() {
+        let pkt = response("example.com", 1);
+        assert!(parse_dns_answer(&pkt, 0x9999, 1, "example.com").is_err());
+        let mut truncated = pkt;
+        truncated[2] |= 0x02;
+        assert!(parse_dns_answer(&truncated, 0x1234, 1, "example.com").is_err());
+    }
+
+    #[test]
+    fn rejects_compression_pointer_outside_packet() {
+        assert!(decode_dns_name(&[0xc0, 0xff], 0).is_err());
     }
 }
