@@ -53,7 +53,7 @@ See [.cargo/config.toml](.cargo/config.toml) for linker configuration hints.
 
 ## Usage
 
-With no `--upstream` flag, `odoh-client` defaults to **2 independent load-balanced relay+target pairs** (`odoh-relay.edgecompute.app` and `odoh-relay.numa.rs` → `odoh.cloudflare-dns.com`).
+With no `--upstream` flag, `odoh-client` defaults to **2 independently operated relay services** (`odoh-relay.edgecompute.app` on Fastly and `odoh-relay.numa.rs` on Hetzner), both forwarding to Cloudflare's ODoH target (`odoh.cloudflare-dns.com`).
 
 You can pass `--upstream` (`-u`) as many times as you like for **round-robin load balancing with automatic failover**:
 
