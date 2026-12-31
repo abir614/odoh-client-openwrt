@@ -76,6 +76,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
+      - name: Sync version into Cargo.toml and OpenWrt Makefile
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          VER="${VERSION#v}"
+          sed -i "0,/^version = \".*\"/s//version = \"${VER}\"/" Cargo.toml
+          sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=${VER}/" openwrt/Makefile
+
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@efa25f7f19611383d5b0ccf2d1c8914531636bf9 # pinned stable toolchain action
         with:
@@ -85,6 +93,16 @@ jobs:
       - name: Generate dependency lockfile if absent
         run: |
           if [ ! -f Cargo.lock ]; then cargo generate-lockfile; fi
+
+      - name: Update workspace package version in lockfile
+        run: cargo update --workspace
+
+      - name: Upload dependency lockfile
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cargo-lockfile
+          path: Cargo.lock
+          if-no-files-found: error
 
       - name: Audit dependency advisories
         run: |
@@ -159,6 +177,12 @@ jobs:
           sed -i "0,/^version = \".*\"/s//version = \"${VER}\"/" Cargo.toml
           sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=${VER}/" openwrt/Makefile
           grep '^version = ' Cargo.toml | head -n1
+
+      - name: Download dependency lockfile
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: cargo-lockfile
+          path: .
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@efa25f7f19611383d5b0ccf2d1c8914531636bf9 # pinned toolchain action
