@@ -598,4 +598,13 @@ mod tests {
         assert_eq!(decode_hex("00:ab CD").unwrap(), [0x00, 0xab, 0xcd]);
         assert!(decode_hex("abc").is_err());
     }
+    #[test]
+    fn request_paths_are_bounded_and_header_safe() {
+        assert!(valid_request_path("/dns-query"));
+        assert!(!valid_request_path("/dns-query?token=x"));
+        assert!(!valid_request_path("/dns-query#fragment"));
+        assert!(!valid_request_path("/bad\\r\\nHeader: value"));
+        assert!(!valid_request_path(&format!("/{}", "x".repeat(MAX_REQUEST_PATH_BYTES))));
+    }
+
 }
