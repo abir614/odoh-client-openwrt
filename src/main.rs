@@ -8,6 +8,7 @@ mod tls;
 use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 use std::thread;
 
 use tokio::sync::{watch, Semaphore};
@@ -65,11 +66,12 @@ fn main() -> ExitCode {
     let verbose = cfg.verbose;
 
     // Warm up upstream configs once before opening listeners.
-    if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+    match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
     {
-        rt.block_on(client.warmup());
+        Ok(rt) => rt.block_on(client.warmup()),
+        Err(e) => eprintln!("[odoh-client] warning: warmup runtime unavailable: {e}"),
     }
 
     let mut handles = Vec::with_capacity(cfg.listen.len());
@@ -78,7 +80,7 @@ fn main() -> ExitCode {
         let query_budget = query_permits.clone();
         let connection_budget = connection_permits.clone();
         let rx = shutdown_rx.clone();
-        let handle = thread::Builder::new()
+        let handle = match thread::Builder::new()
             .name(format!("listener-{idx}"))
             .spawn(move || {
                 run_listener_thread(
@@ -89,21 +91,46 @@ fn main() -> ExitCode {
                     rx,
                     verbose,
                 )
-            })
-            .expect("failed to spawn listener thread");
+            }) {
+            Ok(handle) => handle,
+            Err(e) => {
+                eprintln!("[odoh-client] failed to spawn listener thread: {e}");
+                let _ = shutdown_tx.send(true);
+                for handle in handles {
+                    let _ = handle.join();
+                }
+                return ExitCode::FAILURE;
+            }
+        };
         handles.push(handle);
     }
 
-    if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+    let mut had_err = false;
+    let received_signal = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
     {
-        rt.block_on(wait_for_signal());
+        Ok(rt) => match rt.block_on(wait_for_signal_or_listener_exit(&handles)) {
+            Ok(received_signal) => received_signal,
+            Err(e) => {
+                eprintln!("[odoh-client] failed to monitor shutdown signals: {e}");
+                had_err = true;
+                false
+            }
+        },
+        Err(e) => {
+            eprintln!("[odoh-client] failed to create signal runtime: {e}");
+            had_err = true;
+            false
+        }
+    };
+    if received_signal {
+        eprintln!("[odoh-client] received shutdown signal, exiting");
+    } else {
+        eprintln!("[odoh-client] listener exited unexpectedly; shutting down");
+        had_err = true;
     }
-    eprintln!("[odoh-client] received shutdown signal, exiting");
     let _ = shutdown_tx.send(true);
-
-    let mut had_err = false;
     for h in handles {
         match h.join() {
             Ok(Ok(())) => {}
@@ -161,16 +188,44 @@ fn run_listener_thread(
 }
 
 #[cfg(unix)]
-async fn wait_for_signal() {
+async fn wait_for_signal_or_listener_exit(
+    handles: &[thread::JoinHandle<std::io::Result<()>>],
+) -> std::io::Result<bool> {
     use tokio::signal::unix::{signal, SignalKind};
-    let mut sigterm = signal(SignalKind::terminate()).expect("failed to install SIGTERM handler");
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {}
-        _ = sigterm.recv() => {}
+    let mut sigterm = signal(SignalKind::terminate())?;
+    let mut poll = tokio::time::interval(Duration::from_millis(500));
+    loop {
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => {
+                result?;
+                return Ok(true);
+            }
+            _ = sigterm.recv() => return Ok(true),
+            _ = poll.tick() => {
+                if handles.iter().any(thread::JoinHandle::is_finished) {
+                    return Ok(false);
+                }
+            }
+        }
     }
 }
 
 #[cfg(not(unix))]
-async fn wait_for_signal() {
-    let _ = tokio::signal::ctrl_c().await;
+async fn wait_for_signal_or_listener_exit(
+    handles: &[thread::JoinHandle<std::io::Result<()>>],
+) -> std::io::Result<bool> {
+    let mut poll = tokio::time::interval(Duration::from_millis(500));
+    loop {
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => {
+                result?;
+                return Ok(true);
+            }
+            _ = poll.tick() => {
+                if handles.iter().any(thread::JoinHandle::is_finished) {
+                    return Ok(false);
+                }
+            }
+        }
+    }
 }
