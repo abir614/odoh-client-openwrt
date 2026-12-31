@@ -347,6 +347,17 @@ impl Config {
             return Err(format!("at most {MAX_UPSTREAMS} upstreams may be configured"));
         }
 
+        if cfg.upstreams.len() != 1
+            && (single_proxy_ip.is_some()
+                || single_target_ip.is_some()
+                || cfg.odoh_config_hex.is_some())
+        {
+            return Err(
+                "--proxy-ip, --target-ip, and --odoh-config-hex require exactly one upstream"
+                    .to_string(),
+            );
+        }
+
         // If static IP overrides were provided with a single upstream, apply them.
         if cfg.upstreams.len() == 1 {
             if cfg.upstreams[0].proxy_ip.is_none() {
