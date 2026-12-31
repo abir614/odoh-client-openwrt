@@ -277,10 +277,6 @@ impl UpstreamClient {
         Ok(dns_response)
     }
 
-    fn stale_config_limit(&self) -> Duration {
-        self.config_refresh.saturating_mul(2).min(MAX_STALE_CONFIG_AGE)
-    }
-
     async fn get_config(&self, force_refresh: bool) -> io::Result<ObliviousDoHConfigContents> {
         if let Some(static_cfg) = &self.static_config {
             return Ok(static_cfg.clone());
@@ -312,7 +308,7 @@ impl UpstreamClient {
                 .is_some_and(|at| at.elapsed() < MIN_REFRESH_BACKOFF)
             {
                 if let Some(entry) = guard.as_ref() {
-                    if entry.fetched_at.elapsed() <= self.stale_config_limit() {
+                    if entry.fetched_at.elapsed() <= stale_config_limit(self.config_refresh) {
                         return Ok(entry.contents.clone());
                     }
                 }
@@ -373,6 +369,10 @@ impl UpstreamClient {
 
         parse_odoh_config(&resp.body)
     }
+}
+
+fn stale_config_limit(config_refresh: Duration) -> Duration {
+    config_refresh.saturating_mul(2).min(MAX_STALE_CONFIG_AGE)
 }
 
 fn block_pad_len(dns_len: usize, block: usize) -> usize {
@@ -453,5 +453,17 @@ mod tests {
     #[test]
     fn already_aligned_plaintext_needs_no_padding() {
         assert_eq!(block_pad_len(124, 128), 0);
+    }
+
+    #[test]
+    fn stale_config_fallback_is_bounded() {
+        assert_eq!(
+            stale_config_limit(Duration::from_secs(3600)),
+            Duration::from_secs(7200)
+        );
+        assert_eq!(
+            stale_config_limit(Duration::from_secs(7 * 24 * 60 * 60)),
+            MAX_STALE_CONFIG_AGE
+        );
     }
 }
