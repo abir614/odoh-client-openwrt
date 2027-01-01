@@ -369,7 +369,10 @@ impl UpstreamClient {
         match self.fetch_remote_config().await {
             Ok(contents) => {
                 record_refresh_result(&mut last_failure, true);
-                let generation = self.config_generation.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+                let generation = self
+                    .config_generation
+                    .fetch_add(1, Ordering::Relaxed)
+                    .wrapping_add(1);
                 *guard = Some(CachedConfig {
                     contents: contents.clone(),
                     fetched_at: Instant::now(),
@@ -447,7 +450,9 @@ fn validate_dns_response(query: &[u8], response: &[u8]) -> io::Result<()> {
     let query_questions = parse_dns_questions(query)?;
     let response_questions = parse_dns_questions(response)?;
     if query_questions != response_questions {
-        return Err(invalid_dns("DNS response question section does not match the query"));
+        return Err(invalid_dns(
+            "DNS response question section does not match the query",
+        ));
     }
     Ok(())
 }
@@ -471,7 +476,9 @@ fn parse_dns_questions(packet: &[u8]) -> io::Result<Vec<(Vec<Vec<u8>>, u16, u16)
     for _ in 0..count {
         let (labels, consumed) = decode_dns_name(packet, offset)?;
         offset = consumed;
-        let end = offset.checked_add(4).ok_or_else(|| invalid_dns("DNS question offset overflow"))?;
+        let end = offset
+            .checked_add(4)
+            .ok_or_else(|| invalid_dns("DNS question offset overflow"))?;
         if end > packet.len() {
             return Err(invalid_dns("truncated DNS question type/class"));
         }
@@ -490,9 +497,13 @@ fn decode_dns_name(packet: &[u8], start: usize) -> io::Result<(Vec<Vec<u8>>, usi
     let mut expanded_len = 1usize;
     let mut jumps = 0usize;
     loop {
-        let length = *packet.get(position).ok_or_else(|| invalid_dns("truncated DNS name"))?;
+        let length = *packet
+            .get(position)
+            .ok_or_else(|| invalid_dns("truncated DNS name"))?;
         if length & 0xc0 == 0xc0 {
-            let second = *packet.get(position + 1).ok_or_else(|| invalid_dns("truncated DNS compression pointer"))?;
+            let second = *packet
+                .get(position + 1)
+                .ok_or_else(|| invalid_dns("truncated DNS compression pointer"))?;
             let pointer = (((length & 0x3f) as usize) << 8) | second as usize;
             if pointer >= position || pointer >= packet.len() {
                 return Err(invalid_dns("invalid DNS compression pointer"));
@@ -514,13 +525,18 @@ fn decode_dns_name(packet: &[u8], start: usize) -> io::Result<(Vec<Vec<u8>>, usi
             return Ok((labels, end));
         }
         let label_len = length as usize;
-        expanded_len = expanded_len.checked_add(label_len + 1)
+        expanded_len = expanded_len
+            .checked_add(label_len + 1)
             .ok_or_else(|| invalid_dns("DNS name length overflow"))?;
         if expanded_len > 255 {
             return Err(invalid_dns("expanded DNS name exceeds 255 bytes"));
         }
-        let end = position.checked_add(label_len).ok_or_else(|| invalid_dns("DNS label offset overflow"))?;
-        let label = packet.get(position..end).ok_or_else(|| invalid_dns("truncated DNS label"))?;
+        let end = position
+            .checked_add(label_len)
+            .ok_or_else(|| invalid_dns("DNS label offset overflow"))?;
+        let label = packet
+            .get(position..end)
+            .ok_or_else(|| invalid_dns("truncated DNS label"))?;
         labels.push(label.iter().map(u8::to_ascii_lowercase).collect());
         position = end;
     }
@@ -696,7 +712,9 @@ mod tests {
 
     #[test]
     fn validates_decrypted_dns_response_identity_flags_and_question() {
-        let question = [7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0];
+        let question = [
+            7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0,
+        ];
         let query = dns_query(&question);
         let mut response = dns_response_for(&query);
         assert!(validate_dns_query(&query).is_ok());
@@ -716,7 +734,9 @@ mod tests {
 
     #[test]
     fn rejects_malformed_dns_query_and_question_sections() {
-        let valid = dns_query(&[7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0]);
+        let valid = dns_query(&[
+            7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0,
+        ]);
         assert!(validate_dns_query(&valid).is_ok());
 
         let mut response_bit = valid.clone();
@@ -743,7 +763,9 @@ mod tests {
 
     #[test]
     fn accepts_compressed_response_question_matching_query() {
-        let first_name = [7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0];
+        let first_name = [
+            7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0,
+        ];
         let mut query = vec![0x12, 0x34, 0x01, 0x00, 0, 2, 0, 0, 0, 0, 0, 0];
         query.extend_from_slice(&first_name);
         query.extend_from_slice(&[0, 1, 0, 1]);
