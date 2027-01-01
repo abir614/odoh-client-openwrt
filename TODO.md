@@ -21,6 +21,23 @@ this list when work begins or is completed.
 - [ ] Run leak/regression tests for file descriptors, memory, sockets, and pooled connections under sustained query traffic.
 - [ ] Verify explicitly that all failure paths avoid ordinary-DNS or other plaintext fallback.
 
+## Post-quantum ODoH — experimental, compatibility-preserving
+
+**Goal:** Keep this application an ODoH-only client that remains interoperable with existing RFC 9230 X25519 targets and public relays, while adding optional PQ-HPKE capability when a mutually compatible profile is available. Public relays are outside this project's control and must not require modification.
+
+- [ ] Re-check the current IETF HPKE-PQ specification, IANA HPKE registry, status of relevant drafts/RFCs, and exact serialization/codepoints before selecting a profile; do not implement against an expired or superseded draft mapping.
+- [ ] Assess upstream `odoh-rs` support and extension options for the selected profile. Prefer an upstream change or narrow integration; do not replace `odoh-rs` with an in-house ODoH/HPKE implementation merely to obtain crypto agility.
+- [ ] Define an explicit, versioned profile/capability-selection design for classical X25519 and optional PQ-HPKE. Unknown or unsupported configurations must be handled safely.
+- [ ] Preserve standard RFC 9230 X25519 operation and existing target configuration discovery throughout development; PQ must be additive, never mandatory for existing targets.
+- [ ] Implement PQ-HPKE experimentally only after the profile, client-library path, key/config encoding, and test vectors are pinned and reviewed.
+- [ ] Keep HPKE profile selection independent from TLS cipher/key-exchange configuration; do not treat hybrid TLS as PQ-HPKE.
+- [ ] Verify hybrid TLS negotiation from the client to each relay independently where supported. Do not claim control over or assume hybrid TLS on the relay-to-Worker connection.
+- [ ] Test PQ ODoH through each unchanged public relay actually used, checking request/response forwarding, content type, paths, message sizes, and error handling. Record relay-specific results; do not assume every relay passes a new profile.
+- [ ] Add official profile test vectors, malformed/negative tests, cross-implementation tests, classical regression tests, and end-to-end client → unchanged relay → authorized Worker tests.
+- [ ] Define downgrade policy explicitly: never fall back to plaintext; retain classical ODoH only under an explicit compatibility/selection policy, and make profile failures observable.
+- [ ] Measure CPU, memory, latency, binary-size, and startup impact on the AR9344/OpenWrt target before considering PQ support production-ready.
+- [ ] Keep PQ support experimental and disabled or opt-in until interoperability, security review, and constrained-device acceptance criteria pass.
+
 ## Linux portability and service architecture
 
 - [ ] Separate the shared Rust client/core from platform-specific service management without replacing the production `odoh-rs` implementation.
@@ -44,7 +61,7 @@ this list when work begins or is completed.
 
 - [ ] Add fuzzing for untrusted DNS messages, HTTP framing/headers/bodies, and configuration parsing.
 - [ ] Expand negative interoperability tests for malformed, truncated, oversized, and unexpected protocol messages.
-- [ ] Verify the complete client–relay–target ODoH flow against the actual deployed Worker. This requires explicit authorization/access to its separate source repository or a user-supplied authoritative source/fixture; do not infer correctness from the client repository's Worker example.
+- [ ] Verify the complete client–relay–target ODoH flow against the actual deployed Worker. The Worker repository is separately authorized for this project; use its authoritative source and reproducible test evidence.
 - [ ] Add the license text files required by the declared `MIT OR Apache-2.0` licensing. Confirm the copyright holder/attribution before writing the MIT notice; do not invent it.
 - [ ] Generate an SBOM for each release.
 - [ ] Add build provenance and a verifiable link between source revision and release artifacts.
@@ -66,6 +83,6 @@ this list when work begins or is completed.
 
 ## Explicitly out of scope unless separately approved
 
-- [ ] Do not inspect or modify the separate Worker source repository without explicit authorization.
-- [ ] Do not deploy Workers, rotate production keys, or modify external infrastructure as part of client-repository work without explicit authorization.
+- [ ] Do not access or modify repositories other than the explicitly authorized client and Worker repositories.
+- [ ] Do not deploy Workers, rotate production keys, or modify external infrastructure without explicit authorization.
 - [ ] Do not replace `odoh-rs` with an in-house ODoH/cryptographic implementation absent a verified material security/privacy weakness that cannot reasonably be fixed upstream or with a narrow mitigation.
