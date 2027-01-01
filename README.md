@@ -11,7 +11,7 @@ A lightweight, **Rust-based** [Oblivious DNS over HTTPS (ODoH / RFC 9230)](https
   - MIPS targets require nightly Rust with `build-std` and a matching C/C++ cross-toolchain.
 - **Minimal OpenWrt footprint**:
   - Single-threaded Tokio runtime (`current_thread`) for low RAM usage
-  - Bounded in-flight DNS queries (default 16, maximum 32), TCP connections (maximum 16), UDP datagrams, HTTP headers/bodies, and idle TLS pools
+  - Bounded in-flight DNS queries (default 16, maximum 32), an overall 15-second DNS query deadline (configurable), TCP connections (maximum 16), UDP datagrams, HTTP headers/bodies, and idle TLS pools
   - Custom lightweight HTTP/1.1 keep-alive client (`MAX_IDLE_CONNS = 2` per proxy, `0` for hourly config fetches, no heavy `reqwest`/`hyper` dependency tree)
   - Release profile tuned for compact, fast native cryptography (`opt-level = 3`, LTO, `codegen-units = 1`, `panic = "abort"`, stripped)
 - **ODoH config-discovery privacy limitation**:
@@ -26,7 +26,7 @@ A lightweight, **Rust-based** [Oblivious DNS over HTTPS (ODoH / RFC 9230)](https
   - ODoH separates the relay (which sees the client IP but not the DNS question) from the target (which sees the DNS question but not the client IP). This protection depends on using independently operated relay and target services.
   - **The bundled [cloudflare-worker/worker.js](cloudflare-worker/worker.js) is legacy and must not be deployed for new production use**; it uses the old key-storage design. Use the maintained encrypted-KV Worker in [ODoH-KEY-GEN](https://github.com/abir614/ODoH-KEY-GEN) instead.
 - **Automatic `ObliviousDoHConfigs` management**:
-  - Fetches `/.well-known/odohconfigs` on startup and refreshes periodically (or on HTTP 401 / decryption failure).
+  - Fetches `/.well-known/odohconfigs` during startup warmup. There is no background refresh timer: after the configured cache age, the next DNS query triggers a refresh; HTTP 401 or response-decryption failure also triggers a forced refresh and one retry.
   - Supports `--odoh-config-hex` for static target configs; static config and `--proxy-ip`/`--target-ip` overrides require exactly one configured upstream.
 - **Local UDP & TCP DNS listener**:
   - Defaults to `127.0.0.1:5300` (additional listeners must also be loopback-only). Non-loopback binds are rejected to prevent exposing an unauthenticated recursive proxy. Let `dnsmasq` handle DNS caching.
@@ -103,7 +103,7 @@ odoh-client \
 
 For a custom Worker target, use the maintained encrypted-KV Worker and a relay that allows custom target hostnames, such as `https://odoh-relay.numa.rs/relay` (documented no per-request logs) or `https://odoh-relay.sh2o.link/proxy`. (`odoh-relay.edgecompute.app` only allows hardcoded public ODoH targets.)
 
-Legacy single-upstream flags (`--proxy` + `--target-host`) are still supported. Run `odoh-client --help` for all options.
+Legacy single-upstream flags (`--proxy` + `--target-host`) are still supported. The per-operation `--timeout` defaults to 5000 ms; `--query-timeout` sets the overall deadline for a DNS query (default 15000 ms, maximum 120000 ms), including retries and failover. Run `odoh-client --help` for all options.
 
 ## OpenWrt Installation
 
@@ -166,6 +166,6 @@ The updater requires OpenWrt's `uclient-fetch` (with certificate validation), `c
 - [src/bootstrap.rs](src/bootstrap.rs) — pure-Rust UDP DNS A/AAAA bootstrap resolver
 - [src/tls.rs](src/tls.rs) — Rustls connector using the AWS-LC provider and embedded `webpki-roots`
 - [src/http.rs](src/http.rs) — lightweight HTTP/1.1 keep-alive client with chunked decoding and 5-min bootstrap DNS cache
-- [src/odoh.rs](src/odoh.rs) — RFC 9230 ODoH config caching/refresh, block-aligned query padding, encryption/decryption
+- [src/odoh.rs](src/odoh.rs) — RFC 9230 ODoH config caching/refresh, block-aligned query padding, encryption/decryption, and an overall deadline across upstream failover
 - [src/server.rs](src/server.rs) — local UDP & TCP DNS listeners with concurrency limiting, 30s TCP idle timeout, and `SERVFAIL` fallback
 - [cloudflare-worker/worker.js](cloudflare-worker/worker.js) — deprecated legacy Worker retained for historical reference; do not deploy
