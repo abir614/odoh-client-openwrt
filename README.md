@@ -4,11 +4,11 @@ A lightweight, **pure-Rust** [Oblivious DNS over HTTPS (ODoH / RFC 9230)](https:
 
 ## Features
 
-- **100% pure Rust by default** (no OpenSSL, no `ring` C/asm dependencies required):
-  - ODoH / HPKE via [`odoh-rs`](https://crates.io/crates/odoh-rs)
-  - TLS via `rustls` + `rustls-rustcrypto` (default `tls-rustcrypto` feature)
-  - Embedded Mozilla root CAs via `webpki-roots` (no `/etc/ssl/certs` required on OpenWrt)
-  - Optional `--no-default-features --features tls-ring` for production TLS where `ring` builds cleanly
+- **Production-oriented TLS provider**:
+  - TLS via Rustls and its first-party AWS-LC cryptography provider.
+  - AWS-LC is built into the release binary; no OpenSSL runtime dependency is required.
+  - Embedded Mozilla root CAs via `webpki-roots` (no `/etc/ssl/certs` required on OpenWrt).
+  - MIPS targets require nightly Rust with `build-std` and a matching C/C++ cross-toolchain.
 - **Minimal OpenWrt footprint**:
   - Single-threaded Tokio runtime (`current_thread`) for low RAM usage
   - Bounded in-flight DNS queries (default 16, maximum 256), TCP connections (maximum 16), UDP datagrams, HTTP headers/bodies, and idle TLS pools
@@ -34,8 +34,7 @@ A lightweight, **pure-Rust** [Oblivious DNS over HTTPS (ODoH / RFC 9230)](https:
   - Ready-to-use init script, UCI config, and package `Makefile` under `openwrt/`.
   - The service runs as the unprivileged `nobody:nogroup` account; the default loopback listener requires no elevated privileges.
 
-> **Note on TLS provider:** `rustls-rustcrypto` is currently marked experimental/alpha by its maintainers. It is the default here because it compiles cleanly as 100% pure Rust across OpenWrt musl targets with zero C toolchain dependencies. If your target supports `ring`, prefer building with:
-> `cargo build --release --no-default-features --features tls-ring --target <target>`
+> **TLS build note:** Rustls uses its first-party AWS-LC provider. AWS-LC supports MIPS Linux builds, but those targets require nightly Rust and a target C/C++ toolchain. The release workflow builds MIPS targets with `cross` and `-Z build-std=std,panic_abort`. A successful cross-build still needs runtime verification on the target router.
 
 ## Build
 
@@ -53,7 +52,7 @@ cargo build --release
 rustup target add aarch64-unknown-linux-musl
 cargo build --release --target aarch64-unknown-linux-musl
 ```
-See [.cargo/config.toml](.cargo/config.toml) for linker configuration hints.
+See [.cargo/config.toml](.cargo/config.toml) for linker configuration hints. MIPS targets require the nightly toolchain and the release workflow's `cross` build environment.
 
 ## Usage
 
@@ -130,7 +129,7 @@ The updater requires OpenWrt's `uclient-fetch` (with certificate validation), `c
 - [src/main.rs](src/main.rs) — entry point, single-threaded Tokio runtime, SIGTERM/SIGINT shutdown
 - [src/config.rs](src/config.rs) — zero-dependency CLI flag and URL parser
 - [src/bootstrap.rs](src/bootstrap.rs) — pure-Rust UDP DNS A/AAAA bootstrap resolver
-- [src/tls.rs](src/tls.rs) — `rustls` connector (`tls-rustcrypto` default, optional `tls-ring`, `webpki-roots`)
+- [src/tls.rs](src/tls.rs) — Rustls connector using the AWS-LC provider and embedded `webpki-roots`
 - [src/http.rs](src/http.rs) — lightweight HTTP/1.1 keep-alive client with chunked decoding and 5-min bootstrap DNS cache
 - [src/odoh.rs](src/odoh.rs) — RFC 9230 ODoH config caching/refresh, block-aligned query padding, encryption/decryption
 - [src/server.rs](src/server.rs) — local UDP & TCP DNS listeners with concurrency limiting, 30s TCP idle timeout, and `SERVFAIL` fallback

@@ -52,17 +52,11 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      - name: Test RustCrypto TLS backend
+      - name: Test AWS-LC TLS backend
         run: cargo test --locked --all-targets
 
-      - name: Test ring TLS backend
-        run: cargo test --locked --all-targets --no-default-features --features tls-ring
-
-      - name: Run Clippy (RustCrypto)
+      - name: Run Clippy (AWS-LC)
         run: cargo clippy --locked --all-targets -- -D warnings
 
-      - name: Run Clippy (ring)
-        run: cargo clippy --locked --all-targets --no-default-features --features tls-ring -- -D warnings
-
-      - name: Build release binary (ring)
-        run: cargo build --locked --release --no-default-features --features tls-ring
+      - name: Build release binary (AWS-LC)
+        run: cargo build --locked --release
