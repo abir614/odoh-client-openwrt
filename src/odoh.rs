@@ -343,7 +343,7 @@ impl UpstreamClient {
             }
             // If another request refreshed after this query used its key, reuse
             // that generation instead of serially fetching the same key again.
-            if force_refresh && observed_generation.is_some_and(|generation| generation != entry.generation) {
+            if refresh_was_completed_by_another_request(observed_generation, entry.generation) {
                 return Ok((entry.contents.clone(), entry.generation));
             }
         }
@@ -540,6 +540,13 @@ fn query_deadline_error(deadline: Duration) -> io::Error {
     )
 }
 
+fn refresh_was_completed_by_another_request(
+    observed_generation: Option<u32>,
+    current_generation: u32,
+) -> bool {
+    observed_generation.is_some_and(|observed| observed != current_generation)
+}
+
 fn record_refresh_result(last_failure: &mut Option<Instant>, succeeded: bool) {
     if succeeded {
         *last_failure = None;
@@ -605,6 +612,13 @@ impl QueryError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_key_refresh_reuses_newer_config_generation() {
+        assert!(refresh_was_completed_by_another_request(Some(4), 5));
+        assert!(!refresh_was_completed_by_another_request(Some(5), 5));
+        assert!(!refresh_was_completed_by_another_request(None, 5));
+    }
 
     #[test]
     fn successful_config_refresh_clears_failure_backoff() {
