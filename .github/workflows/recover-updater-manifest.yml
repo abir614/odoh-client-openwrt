@@ -1,0 +1,94 @@
+name: Recover Published Updater Manifest
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing published release tag whose updater manifest should be restored (for example v0.1.6)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: odoh-client-updater-manifest
+  cancel-in-progress: false
+
+jobs:
+  recover:
+    name: Verify and publish existing release manifest
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v5.0.0
+        with:
+          fetch-depth: 0
+
+      - name: Download and verify existing release manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag must be a semantic version such as v0.1.6"
+            exit 1
+          fi
+
+          DOWNLOAD_DIR="$RUNNER_TEMP/recovery"
+          mkdir -p "$DOWNLOAD_DIR"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern UPDATE-MANIFEST.txt \
+            --pattern UPDATE-MANIFEST.txt.sig \
+            --dir "$DOWNLOAD_DIR"
+
+          MANIFEST="$DOWNLOAD_DIR/UPDATE-MANIFEST.txt"
+          SIGNATURE_HEX="$DOWNLOAD_DIR/UPDATE-MANIFEST.txt.sig"
+          test -s "$MANIFEST"
+          test -s "$SIGNATURE_HEX"
+
+          VERSION="${TAG#v}"
+          grep -Fx "tag=$TAG" "$MANIFEST" >/dev/null
+          grep -Fx "version=$VERSION" "$MANIFEST" >/dev/null
+          test "$(tr -d '\r\n ' < "$SIGNATURE_HEX" | wc -c)" -eq 128
+
+          # Reconstruct the pinned Ed25519 public key from its raw 32-byte form.
+          printf '%s' '302a300506032b6570032100f9033d7386a7ea8b2089c0d092b15d3aab3eda889ec5aa80ee10326e0ec261eb' \
+            | xxd -r -p > "$RUNNER_TEMP/update-public.der"
+          openssl pkey -pubin -inform DER \
+            -in "$RUNNER_TEMP/update-public.der" \
+            -out "$RUNNER_TEMP/update-public.pem"
+          tr -d '\r\n ' < "$SIGNATURE_HEX" | xxd -r -p \
+            > "$RUNNER_TEMP/update-manifest.sig"
+          openssl pkeyutl -verify -rawin -pubin \
+            -inkey "$RUNNER_TEMP/update-public.pem" \
+            -sigfile "$RUNNER_TEMP/update-manifest.sig" \
+            -in "$MANIFEST"
+
+          echo "Existing $TAG manifest and Ed25519 signature verified."
+          echo "$DOWNLOAD_DIR" > "$RUNNER_TEMP/recovery-dir"
+
+      - name: Publish manifest to main without creating a release
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          DOWNLOAD_DIR="$(cat "$RUNNER_TEMP/recovery-dir")"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git pull --rebase origin main
+
+          mkdir -p update
+          install -m 0644 "$DOWNLOAD_DIR/UPDATE-MANIFEST.txt" update/stable.txt
+          install -m 0644 "$DOWNLOAD_DIR/UPDATE-MANIFEST.txt.sig" update/stable.txt.sig
+          git add update/stable.txt update/stable.txt.sig
+
+          if git diff --cached --quiet; then
+            echo "Updater manifest is already current; nothing to commit."
+            exit 0
+          fi
+
+          git commit -m "chore: recover updater manifest for $TAG"
+          git push origin HEAD:main
