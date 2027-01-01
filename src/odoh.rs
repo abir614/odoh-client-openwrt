@@ -463,7 +463,9 @@ fn invalid_dns(message: &str) -> io::Error {
 
 /// Decode and normalize the DNS question section, including RFC 1035 compression pointers.
 /// The returned name labels are ASCII-case-folded because DNS names are case-insensitive.
-fn parse_dns_questions(packet: &[u8]) -> io::Result<Vec<(Vec<Vec<u8>>, u16, u16)>> {
+type DnsQuestion = (Vec<Vec<u8>>, u16, u16);
+
+fn parse_dns_questions(packet: &[u8]) -> io::Result<Vec<DnsQuestion>> {
     if packet.len() < 12 {
         return Err(invalid_dns("DNS message is shorter than its header"));
     }
