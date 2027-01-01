@@ -95,6 +95,13 @@ jobs:
       - name: Cross-build stable musl target
         run: cross build --locked --release --target ${{ matrix.target }} --no-default-features --features tls-aws-lc-rs
 
+      - name: Upload cross-compiled binary
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: odoh-client-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/odoh-client
+          if-no-files-found: error
+
   mips-cross-build:
     name: MIPS cross-build (AWS-LC)
     needs: validate
@@ -129,3 +136,17 @@ jobs:
           CC_mipsel_unknown_linux_musl: mipsel-linux-muslsf-gcc
           AR_mipsel_unknown_linux_musl: mipsel-linux-muslsf-ar
         run: cross build --locked --release --target mipsel-unknown-linux-musl --no-default-features --features tls-aws-lc-rs -Z build-std=std,panic_abort
+
+      - name: Upload ath79 MIPS big-endian binary
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: odoh-client-mips
+          path: target/mips-unknown-linux-musl/release/odoh-client
+          if-no-files-found: error
+
+      - name: Upload MIPS little-endian binary
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: odoh-client-mipsel
+          path: target/mipsel-unknown-linux-musl/release/odoh-client
+          if-no-files-found: error
