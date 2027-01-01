@@ -132,14 +132,14 @@ jobs:
 
       - name: Verify ath79 MIPS ABI and runtime dependencies
         run: |
+          set -euo pipefail
           BIN=target/mips-unknown-linux-musl/release/odoh-client
-          readelf -h "$BIN" | grep -F "Data: 2's complement, big endian"
-          readelf -h "$BIN" | grep -F "o32"
-          readelf -A "$BIN" | grep -F "ISA: MIPS32r2"
-          readelf -A "$BIN" | grep -F "FP ABI: Soft float"
-          readelf -l "$BIN" | grep -F "/lib/ld-musl-mips-sf.so.1"
-          readelf -d "$BIN" | grep -F "libgcc_s.so.1"
-          readelf -d "$BIN" | grep -F "libc.so"
+          file "$BIN" | grep -Eq 'ELF 32-bit MSB.*MIPS'
+          readelf -h "$BIN" | grep -Eq 'Flags:.*o32.*mips32r2'
+          readelf -A "$BIN" | grep -Fq "FP ABI: Soft float"
+          readelf -l "$BIN" | grep -Fq "ld-musl-mips-sf.so.1"
+          readelf -d "$BIN" | grep -Fq "libgcc_s.so.1"
+          readelf -d "$BIN" | grep -Fq "libc.so"
 
       - name: Cross-build MIPSel binary (AWS-LC)
         env:
