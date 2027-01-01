@@ -63,21 +63,35 @@ jobs:
 
   mips-cross-build:
     name: MIPS cross-build (AWS-LC)
+    needs: validate
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.0.0
 
+      - name: Download locked dependency graph
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: cargo-lockfile
+          path: .
+
       - name: Install nightly Rust
         uses: dtolnay/rust-toolchain@efa25f7f19611383d5b0ccf2d1c8914531636bf9
         with:
-          toolchain: nightly
+          toolchain: nightly-2026-12-31
           components: rust-src
 
       - name: Install cross
         uses: taiki-e/install-action@cf525cb33f51aca27cd6fa02034117ab963ff9f1 # v2.75.22
         with:
-          tool: cross
+          tool: cross@0.2.5
 
       - name: Cross-build ath79-compatible MIPS binary
         run: cross build --locked --release --target mips-unknown-linux-musl --no-default-features --features tls-aws-lc-rs -Z build-std=std,panic_abort
+
+      - name: Cross-build MIPSel binary (AWS-LC)
+        env:
+          RUSTFLAGS: -C relocation-model=static
+          CC_mipsel_unknown_linux_musl: mipsel-linux-muslsf-gcc
+          AR_mipsel_unknown_linux_musl: mipsel-linux-muslsf-ar
+        run: cross build --locked --release --target mipsel-unknown-linux-musl --no-default-features --features tls-aws-lc-rs -Z build-std=std,panic_abort

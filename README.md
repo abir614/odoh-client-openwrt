@@ -52,7 +52,18 @@ cargo build --release
 rustup target add aarch64-unknown-linux-musl
 cargo build --release --target aarch64-unknown-linux-musl
 ```
-See [.cargo/config.toml](.cargo/config.toml) for linker configuration hints. MIPS targets require the nightly toolchain and the release workflow's `cross` build environment.
+See [.cargo/config.toml](.cargo/config.toml) for linker configuration hints.
+
+For the big-endian ath79/MIPS target, install nightly Rust with `rust-src` and `cross` 0.2.5, then build with:
+
+```sh
+cross +nightly-2026-12-31 build --locked --release \
+  --target mips-unknown-linux-musl \
+  --no-default-features --features tls-aws-lc-rs \
+  -Z build-std=std,panic_abort
+```
+
+MIPSel builds use the static-relocation workaround and target C compiler configured in the release workflow.
 
 ## Usage
 
