@@ -107,6 +107,7 @@ impl OdohClient {
     /// Resolves a wire-format DNS query using round-robin load balancing with automatic failover
     /// across all configured relay+target combinations.
     pub async fn resolve(&self, dns_query: &[u8]) -> io::Result<Vec<u8>> {
+        validate_dns_query(dns_query)?;
         let deadline = tokio::time::Instant::now() + self.query_timeout;
         self.resolve_inner(dns_query, deadline).await
     }
@@ -406,28 +407,110 @@ impl UpstreamClient {
     }
 }
 
+fn validate_dns_query(query: &[u8]) -> io::Result<()> {
+    if !(12..=u16::MAX as usize).contains(&query.len()) {
+        return Err(invalid_dns("DNS query length is invalid"));
+    }
+    let flags = u16::from_be_bytes([query[2], query[3]]);
+    if flags & 0x8000 != 0 {
+        return Err(invalid_dns("DNS query has the response bit set"));
+    }
+    parse_dns_questions(query).map(|_| ())
+}
+
 fn validate_dns_response(query: &[u8], response: &[u8]) -> io::Result<()> {
-    if query.len() < 12 || !(12..=u16::MAX as usize).contains(&response.len()) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "DNS message length is invalid",
-        ));
+    if !(12..=u16::MAX as usize).contains(&response.len()) {
+        return Err(invalid_dns("DNS response length is invalid"));
     }
     if response[..2] != query[..2] {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "DNS transaction ID does not match the query",
-        ));
+        return Err(invalid_dns("DNS transaction ID does not match the query"));
     }
     let query_flags = u16::from_be_bytes([query[2], query[3]]);
     let response_flags = u16::from_be_bytes([response[2], response[3]]);
     if response_flags & 0x8000 == 0 || (response_flags & 0x7800) != (query_flags & 0x7800) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "DNS response QR/opcode flags are invalid",
-        ));
+        return Err(invalid_dns("DNS response QR/opcode flags are invalid"));
+    }
+    let query_questions = parse_dns_questions(query)?;
+    let response_questions = parse_dns_questions(response)?;
+    if query_questions != response_questions {
+        return Err(invalid_dns("DNS response question section does not match the query"));
     }
     Ok(())
+}
+
+fn invalid_dns(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+/// Decode and normalize the DNS question section, including RFC 1035 compression pointers.
+/// The returned name labels are ASCII-case-folded because DNS names are case-insensitive.
+fn parse_dns_questions(packet: &[u8]) -> io::Result<Vec<(Vec<Vec<u8>>, u16, u16)>> {
+    if packet.len() < 12 {
+        return Err(invalid_dns("DNS message is shorter than its header"));
+    }
+    let count = u16::from_be_bytes([packet[4], packet[5]]) as usize;
+    let mut questions = Vec::with_capacity(count);
+    let mut offset = 12usize;
+    for _ in 0..count {
+        let (labels, consumed) = decode_dns_name(packet, offset)?;
+        offset = consumed;
+        let end = offset.checked_add(4).ok_or_else(|| invalid_dns("DNS question offset overflow"))?;
+        if end > packet.len() {
+            return Err(invalid_dns("truncated DNS question type/class"));
+        }
+        let qtype = u16::from_be_bytes([packet[offset], packet[offset + 1]]);
+        let qclass = u16::from_be_bytes([packet[offset + 2], packet[offset + 3]]);
+        questions.push((labels, qtype, qclass));
+        offset = end;
+    }
+    Ok(questions)
+}
+
+fn decode_dns_name(packet: &[u8], start: usize) -> io::Result<(Vec<Vec<u8>>, usize)> {
+    let mut labels = Vec::new();
+    let mut position = start;
+    let mut consumed = None;
+    let mut expanded_len = 1usize;
+    let mut jumps = 0usize;
+    loop {
+        let length = *packet.get(position).ok_or_else(|| invalid_dns("truncated DNS name"))?;
+        if length & 0xc0 == 0xc0 {
+            let second = *packet.get(position + 1).ok_or_else(|| invalid_dns("truncated DNS compression pointer"))?;
+            let pointer = (((length & 0x3f) as usize) << 8) | second as usize;
+            if pointer >= position || pointer >= packet.len() {
+                return Err(invalid_dns("invalid DNS compression pointer"));
+            }
+            consumed.get_or_insert(position + 2);
+            jumps += 1;
+            if jumps > 128 {
+                return Err(invalid_dns("DNS compression pointer chain is too long"));
+            }
+            position = pointer;
+            continue;
+        }
+        if length & 0xc0 != 0 {
+            return Err(invalid_dns("reserved DNS label type"));
+        }
+        position += 1;
+        if length == 0 {
+            let end = consumed.unwrap_or(position);
+            return Ok((labels, end));
+        }
+        let label_len = length as usize;
+        expanded_len = expanded_len.checked_add(label_len + 1)
+            .ok_or_else(|| invalid_dns("DNS name length overflow"))?;
+        if expanded_len > 255 {
+            return Err(invalid_dns("expanded DNS name exceeds 255 bytes"));
+        }
+        let end = position.checked_add(label_len).ok_or_else(|| invalid_dns("DNS label offset overflow"))?;
+        let label = packet.get(position..end).ok_or_else(|| invalid_dns("truncated DNS label"))?;
+        if !label.iter().all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-' || *byte == b'_' || *byte >= 0x80) {
+            // DNS labels are opaque octet strings; this check intentionally rejects no
+            // non-ASCII octets, while preserving ordinary punctuation and binary labels.
+        }
+        labels.push(label.iter().map(u8::to_ascii_lowercase).collect());
+        position = end;
+    }
 }
 
 async fn with_query_deadline<T>(
@@ -570,10 +653,26 @@ mod tests {
         );
     }
 
+    fn dns_query(name: &[u8]) -> Vec<u8> {
+        let mut query = vec![0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
+        query.extend_from_slice(name);
+        query.extend_from_slice(&[0, 1, 0, 1]);
+        query
+    }
+
+    fn dns_response_for(query: &[u8]) -> Vec<u8> {
+        let mut response = query.to_vec();
+        response[2] = 0x81;
+        response[3] = 0x80;
+        response
+    }
+
     #[test]
-    fn validates_decrypted_dns_response_identity_and_flags() {
-        let query = [0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
-        let mut response = [0x12, 0x34, 0x81, 0x80, 0, 1, 0, 0, 0, 0, 0, 0];
+    fn validates_decrypted_dns_response_identity_flags_and_question() {
+        let question = [7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0];
+        let query = dns_query(&question);
+        let mut response = dns_response_for(&query);
+        assert!(validate_dns_query(&query).is_ok());
         assert!(validate_dns_response(&query, &response).is_ok());
 
         response[1] = 0x35;
@@ -581,5 +680,47 @@ mod tests {
         response[1] = 0x34;
         response[2] = 0x01;
         assert!(validate_dns_response(&query, &response).is_err());
+        response = dns_response_for(&query);
+        response[13] = b'X';
+        assert!(validate_dns_response(&query, &response).is_ok());
+        response[13] = b'y';
+        assert!(validate_dns_response(&query, &response).is_err());
+    }
+
+    #[test]
+    fn rejects_malformed_dns_query_and_question_sections() {
+        let valid = dns_query(&[7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0]);
+        assert!(validate_dns_query(&valid).is_ok());
+
+        let mut response_bit = valid.clone();
+        response_bit[2] |= 0x80;
+        assert!(validate_dns_query(&response_bit).is_err());
+
+        let mut truncated = valid.clone();
+        truncated.pop();
+        assert!(validate_dns_query(&truncated).is_err());
+
+        let mut bad_label = valid;
+        bad_label[12] = 0x40;
+        assert!(validate_dns_query(&bad_label).is_err());
+    }
+
+    #[test]
+    fn response_question_must_match_query_type_and_class() {
+        let query = dns_query(&[1, b'a', 0]);
+        let mut response = dns_response_for(&query);
+        response[query.len() - 4] = 0;
+        response[query.len() - 3] = 28;
+        assert!(validate_dns_response(&query, &response).is_err());
+    }
+
+    #[test]
+    fn accepts_compressed_response_question_matching_query() {
+        let query = dns_query(&[7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0]);
+        let mut response = query[..12].to_vec();
+        response[2] = 0x81;
+        response[3] = 0x80;
+        response.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1]);
+        assert!(validate_dns_response(&query, &response).is_ok());
     }
 }
