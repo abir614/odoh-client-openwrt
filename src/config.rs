@@ -572,7 +572,7 @@ USAGE:
     odoh-client update             Check, verify, and install the approved build
 
 COMMANDS:
-    update                         Install the approved v0.1.5 maintenance build (or later major)
+    update                         Check and install the latest approved signed release (no-op if current)
 
 UPSTREAMS (round-robin load balancing with automatic failover):
     -u, --upstream <PROXY,TARGET>  Repeatable relay+target pair, e.g.:
