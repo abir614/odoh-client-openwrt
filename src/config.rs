@@ -405,7 +405,7 @@ pub fn decode_hex(s: &str) -> Result<Vec<u8>, String> {
         return Err("hex string must have even length".to_string());
     }
     let mut out = Vec::with_capacity(cleaned.len() / 2);
-    for pair in cleaned.chunks_exact(2) {
+    for pair in cleaned.chunks(2) {
         let hi = hex_nibble(pair[0])?;
         let lo = hex_nibble(pair[1])?;
         out.push((hi << 4) | lo);
