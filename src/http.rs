@@ -591,7 +591,8 @@ mod tests {
     }
 
     #[test]
-    fn bounded_header_search_rejects_headers_over_limit_even_when_terminator_arrives_in_same_read() {
+    fn bounded_header_search_rejects_headers_over_limit_even_when_terminator_arrives_in_same_read()
+    {
         let mut oversized = vec![b'a'; MAX_HEADER_BYTES + 1];
         oversized.extend_from_slice(b"\r\n\r\n");
         assert!(find_bounded_header_end(&oversized).is_err());
