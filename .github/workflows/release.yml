@@ -87,7 +87,7 @@ jobs:
           sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=${VER}/" openwrt/Makefile
 
       - name: Install stable Rust
-        uses: dtolnay/rust-toolchain@efa25f7f19611383d5b0ccf2d1c8914531636bf9 # pinned stable toolchain action
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # pinned stable toolchain action
         with:
           toolchain: stable
           components: rustfmt, clippy
@@ -187,7 +187,7 @@ jobs:
           path: .
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@efa25f7f19611383d5b0ccf2d1c8914531636bf9 # pinned toolchain action
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # pinned toolchain action
         with:
           toolchain: ${{ matrix.toolchain }}
           targets: ${{ matrix.use_cross == false && matrix.target || '' }}
