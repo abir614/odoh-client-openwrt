@@ -60,3 +60,24 @@ jobs:
 
       - name: Build release binary (AWS-LC)
         run: cargo build --locked --release
+
+  mips-cross-build:
+    name: MIPS cross-build (AWS-LC)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.0.0
+
+      - name: Install nightly Rust
+        uses: dtolnay/rust-toolchain@efa25f7f19611383d5b0ccf2d1c8914531636bf9
+        with:
+          toolchain: nightly
+          components: rust-src
+
+      - name: Install cross
+        uses: taiki-e/install-action@cf525cb33f51aca27cd6fa02034117ab963ff9f1 # v2.75.22
+        with:
+          tool: cross
+
+      - name: Cross-build ath79-compatible MIPS binary
+        run: cross build --locked --release --target mips-unknown-linux-musl --no-default-features --features tls-aws-lc-rs -Z build-std=std,panic_abort

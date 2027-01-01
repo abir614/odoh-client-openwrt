@@ -1,6 +1,6 @@
 # odoh-client
 
-A lightweight, **pure-Rust** [Oblivious DNS over HTTPS (ODoH / RFC 9230)](https://www.rfc-editor.org/rfc/rfc9230) local DNS forwarder designed for **OpenWrt** routers.
+A lightweight, **Rust-based** [Oblivious DNS over HTTPS (ODoH / RFC 9230)](https://www.rfc-editor.org/rfc/rfc9230) local DNS forwarder designed for **OpenWrt** routers.
 
 ## Features
 
