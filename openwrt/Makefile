@@ -21,7 +21,7 @@ define Package/odoh-client
 endef
 
 define Package/odoh-client/description
-  Lightweight pure-Rust Oblivious DNS over HTTPS (RFC 9230) local UDP/TCP
+  Lightweight Rust-based Oblivious DNS over HTTPS (RFC 9230) local UDP/TCP
   DNS forwarder designed to sit behind dnsmasq on OpenWrt routers.
 endef
 

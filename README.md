@@ -29,7 +29,7 @@ A lightweight, **Rust-based** [Oblivious DNS over HTTPS (ODoH / RFC 9230)](https
   - Fetches `/.well-known/odohconfigs` on startup and refreshes periodically (or on HTTP 401 / decryption failure).
   - Supports `--odoh-config-hex` for static target configs; static config and `--proxy-ip`/`--target-ip` overrides require exactly one configured upstream.
 - **Local UDP & TCP DNS listener**:
-  - Defaults to `127.0.0.1:5650` (additional listeners must also be loopback-only). Non-loopback binds are rejected to prevent exposing an unauthenticated recursive proxy. Let `dnsmasq` handle DNS caching.
+  - Defaults to `127.0.0.1:5300` (additional listeners must also be loopback-only). Non-loopback binds are rejected to prevent exposing an unauthenticated recursive proxy. Let `dnsmasq` handle DNS caching.
 - **OpenWrt `procd` + UCI integration**:
   - Init script, UCI config, and a package Makefile template under `openwrt/`.
   - The package template expects a prebuilt binary at `openwrt/files/odoh-client`; copy the matching binary from a release archive there before building an `.ipk`.
@@ -94,7 +94,7 @@ You can pass `--upstream` (`-u`) as many times as you like for **round-robin loa
 
 ```sh
 odoh-client \
-  --listen 127.0.0.1:5650 \
+  --listen 127.0.0.1:5300 \
   --upstream https://odoh-relay.numa.rs/relay,odoh.cloudflare-dns.com \
   --upstream https://odoh-relay.edgecompute.app/,odoh.cloudflare-dns.com \
   --bootstrap 1.1.1.2:53,9.9.9.11:53 \
@@ -141,7 +141,9 @@ Run the updater manually as root on OpenWrt:
 odoh-client update
 ```
 
-**One-time bootstrap:** the already-published v0.1.5 archives predate this updater. Install the first rebuilt v0.1.5 maintenance archive manually once; subsequent same-version maintenance builds can be installed with this command.
+**One-time bootstrap:** v0.1.5 predates the built-in updater. If your router is still running v0.1.5, manually install v0.1.6 or a later release once; after that, use `odoh-client update` for subsequent releases.
+
+**Listener-port migration:** releases through v0.1.7 use `127.0.0.1:5650` as the compiled default; this change makes `127.0.0.1:5300` the default. If your UCI config has no explicit `list listen` entry and `dnsmasq` forwards to `127.0.0.1#5650`, update that dnsmasq server entry to `127.0.0.1#5300` before restarting the new client. Explicit listener entries are preserved and continue to override the compiled default.
 
 The updater:
 - Retrieves the approved update manifest from the latest GitHub Release asset first, then falls back to `raw.githubusercontent.com` and jsDelivr.
@@ -153,7 +155,7 @@ The updater:
 
 The updater requires OpenWrt's `uclient-fetch` (with certificate validation), `ca-bundle`, `tar`, and `sha256sum`. The package template declares `uclient-fetch` and `ca-bundle` as dependencies. For a manual installation, install them if missing with `opkg update && opkg install uclient-fetch ca-bundle`. It deliberately fails closed if the verified HTTPS fetch utility is unavailable; it does not fall back to a downloader with uncertain certificate handling. Run it from the installed `/usr/sbin/odoh-client` binary as root; it intentionally refuses to replace binaries from arbitrary paths.
 
-**Version policy:** routine fixes rebuild and replace the assets attached to the existing `v0.1.5` release. They do not create a new version or tag. The manual release workflow offers only a maintenance rebuild or a new major version. The updater can therefore install a same-version maintenance binary when its digest differs, without treating it as a downgrade.
+**Version policy:** each manual maintenance release increments the patch version from the latest semantic-version tag (for example, `v0.1.6` to `v0.1.7`); it does not replace an existing release. The updater installs newer signed releases, repairs a same-version installation if its executable digest differs, and skips replacement/restart only when both the installed version and executable digest match the published release.
 
 **Update authenticity and trust:** each manifest is signed with Ed25519 in the manual GitHub Actions release workflow. The workflow verifies that the configured `ODOH_UPDATE_SIGNING_PRIVATE_KEY` secret matches the public key pinned in the client before signing. The updater requires a valid detached signature from the same source as the manifest before parsing it; SHA-256 then checks archive integrity against that authenticated manifest. GitHub Release, GitHub Raw, and jsDelivr metadata mirrors are supported. The signing private key must remain only in GitHub Actions Secrets and must never be committed or copied to a router. Rotating the signing key requires a client update that pins the replacement public key before switching the workflow secret. Running `odoh-client update` contacts GitHub and may contact jsDelivr; those services can see the router's public egress IP. Update metadata and downloads are separate from ODoH and are not anonymized by the DNS relay.
 
