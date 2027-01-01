@@ -107,10 +107,15 @@ impl OdohClient {
     /// Resolves a wire-format DNS query using round-robin load balancing with automatic failover
     /// across all configured relay+target combinations.
     pub async fn resolve(&self, dns_query: &[u8]) -> io::Result<Vec<u8>> {
-        with_query_deadline(self.query_timeout, self.resolve_inner(dns_query)).await
+        let deadline = tokio::time::Instant::now() + self.query_timeout;
+        self.resolve_inner(dns_query, deadline).await
     }
 
-    async fn resolve_inner(&self, dns_query: &[u8]) -> io::Result<Vec<u8>> {
+    async fn resolve_inner(
+        &self,
+        dns_query: &[u8],
+        deadline: tokio::time::Instant,
+    ) -> io::Result<Vec<u8>> {
         let count = self.upstreams.len();
         let start = self.next_idx.fetch_add(1, Ordering::Relaxed) % count;
         let now = self.now_secs();
@@ -134,7 +139,26 @@ impl OdohClient {
                 continue;
             }
 
-            match u.resolve(dns_query).await {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(query_deadline_error(self.query_timeout));
+            }
+
+            let attempt = match with_query_deadline(remaining, u.resolve(dns_query)).await {
+                Ok(result) => result,
+                Err(_) => {
+                    u.unhealthy_until_secs.store(
+                        self.now_secs().saturating_add(UNHEALTHY_COOLDOWN_SECS),
+                        Ordering::Relaxed,
+                    );
+                    if self.verbose {
+                        eprintln!("[odoh] upstream {} exceeded the overall DNS query deadline", u.label);
+                    }
+                    return Err(query_deadline_error(self.query_timeout));
+                }
+            };
+
+            match attempt {
                 Ok(resp) => {
                     if until != 0 {
                         u.unhealthy_until_secs.store(0, Ordering::Relaxed);
@@ -143,7 +167,7 @@ impl OdohClient {
                 }
                 Err(e) => {
                     u.unhealthy_until_secs.store(
-                        now.saturating_add(UNHEALTHY_COOLDOWN_SECS),
+                        self.now_secs().saturating_add(UNHEALTHY_COOLDOWN_SECS),
                         Ordering::Relaxed,
                     );
                     if self.verbose {
@@ -407,16 +431,18 @@ fn validate_dns_response(query: &[u8], response: &[u8]) -> io::Result<()> {
 async fn with_query_deadline<T>(
     deadline: Duration,
     future: impl Future<Output = io::Result<T>>,
-) -> io::Result<T> {
-    timeout(deadline, future).await.map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::TimedOut,
-            format!(
-                "DNS query exceeded its overall {} ms deadline",
-                deadline.as_millis()
-            ),
-        )
-    })?
+) -> Result<io::Result<T>, tokio::time::error::Elapsed> {
+    timeout(deadline, future).await
+}
+
+fn query_deadline_error(deadline: Duration) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        format!(
+            "DNS query exceeded its overall {} ms deadline",
+            deadline.as_millis()
+        ),
+    )
 }
 
 fn stale_config_limit(config_refresh: Duration) -> Duration {
@@ -485,7 +511,7 @@ mod tests {
             Ok::<(), io::Error>(())
         })
         .await;
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(result.is_err());
         assert!(started.elapsed() < Duration::from_millis(500));
     }
 
