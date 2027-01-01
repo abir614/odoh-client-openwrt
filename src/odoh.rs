@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::io;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -106,17 +107,7 @@ impl OdohClient {
     /// Resolves a wire-format DNS query using round-robin load balancing with automatic failover
     /// across all configured relay+target combinations.
     pub async fn resolve(&self, dns_query: &[u8]) -> io::Result<Vec<u8>> {
-        timeout(self.query_timeout, self.resolve_inner(dns_query))
-            .await
-            .map_err(|_| {
-                io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    format!(
-                        "DNS query exceeded its overall {} ms deadline",
-                        self.query_timeout.as_millis()
-                    ),
-                )
-            })?
+        with_query_deadline(self.query_timeout, self.resolve_inner(dns_query)).await
     }
 
     async fn resolve_inner(&self, dns_query: &[u8]) -> io::Result<Vec<u8>> {
@@ -412,6 +403,21 @@ fn validate_dns_response(query: &[u8], response: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+async fn with_query_deadline<T>(
+    deadline: Duration,
+    future: impl Future<Output = io::Result<T>>,
+) -> io::Result<T> {
+    timeout(deadline, future).await.map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!(
+                "DNS query exceeded its overall {} ms deadline",
+                deadline.as_millis()
+            ),
+        )
+    })?
+}
+
 fn stale_config_limit(config_refresh: Duration) -> Duration {
     config_refresh.saturating_mul(2).min(MAX_STALE_CONFIG_AGE)
 }
@@ -469,6 +475,18 @@ impl QueryError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn overall_query_deadline_cancels_slow_upstream_work() {
+        let started = Instant::now();
+        let result = with_query_deadline(Duration::from_millis(10), async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            Ok::<(), io::Error>(())
+        })
+        .await;
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_millis(500));
+    }
 
     #[test]
     fn padding_aligns_complete_odoh_plaintext_to_block_size() {
