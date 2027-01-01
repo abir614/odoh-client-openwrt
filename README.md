@@ -143,6 +143,8 @@ odoh-client update
 
 **One-time bootstrap:** v0.1.5 predates the built-in updater. If your router is still running v0.1.5, manually install v0.1.6 or a later release once; after that, use `odoh-client update` for subsequent releases.
 
+**Listener-port migration:** releases through v0.1.7 use `127.0.0.1:5650` as the compiled default; this change makes `127.0.0.1:5300` the default. If your UCI config has no explicit `list listen` entry and `dnsmasq` forwards to `127.0.0.1#5650`, update that dnsmasq server entry to `127.0.0.1#5300` before restarting the new client. Explicit listener entries are preserved and continue to override the compiled default.
+
 The updater:
 - Retrieves the approved update manifest from the latest GitHub Release asset first, then falls back to `raw.githubusercontent.com` and jsDelivr.
 - Does not call the GitHub REST API and therefore does not consume its unauthenticated API request quota.
