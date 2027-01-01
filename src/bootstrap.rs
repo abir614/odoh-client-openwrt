@@ -11,6 +11,7 @@ const BOOTSTRAP_QUERY_TIMEOUT: Duration = Duration::from_millis(1500);
 /// 1. Static override (`override_ip`)
 /// 2. IP literal parse
 /// 3. Configured bootstrap UDP DNS servers (A then AAAA)
+///
 /// If no bootstrap server is configured, hostname resolution fails closed rather than
 /// falling back to the system resolver and potentially leaking DNS or creating a loop.
 pub async fn resolve_host(

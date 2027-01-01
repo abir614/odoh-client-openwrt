@@ -28,7 +28,7 @@ pub async fn run_udp_server(
     let mut buf = vec![0u8; MAX_UDP_QUERY + 1];
     loop {
         let (len, peer) = socket.recv_from(&mut buf).await?;
-        if len < DNS_HEADER_LEN || len > MAX_UDP_QUERY {
+        if !(DNS_HEADER_LEN..=MAX_UDP_QUERY).contains(&len) {
             if verbose && len > MAX_UDP_QUERY {
                 eprintln!("[udp] oversized DNS datagram from {peer} dropped");
             }
