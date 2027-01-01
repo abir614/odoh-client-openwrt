@@ -63,9 +63,7 @@ pub async fn resolve_host(
 
     Err(io::Error::new(
         io::ErrorKind::InvalidInput,
-        format!(
-            "no bootstrap DNS servers configured; refusing system DNS fallback for {host}"
-        ),
+        format!("no bootstrap DNS servers configured; refusing system DNS fallback for {host}"),
     ))
 }
 
@@ -204,7 +202,11 @@ fn parse_dns_answer(
         let rdlen = u16::from_be_bytes([pkt[pos + 8], pkt[pos + 9]]) as usize;
         pos += 10;
 
-        if pos.checked_add(rdlen).filter(|end| *end <= pkt.len()).is_none() {
+        if pos
+            .checked_add(rdlen)
+            .filter(|end| *end <= pkt.len())
+            .is_none()
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "truncated DNS rdata",
@@ -283,9 +285,10 @@ fn decode_dns_name(pkt: &[u8], start: usize) -> io::Result<(String, usize)> {
             ));
         }
         pos += 1;
-        let end = pos.checked_add(len as usize).filter(|end| *end <= pkt.len()).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, "truncated DNS label")
-        })?;
+        let end = pos
+            .checked_add(len as usize)
+            .filter(|end| *end <= pkt.len())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "truncated DNS label"))?;
         wire_len = wire_len.saturating_add(len as usize + 1);
         if wire_len > 255 {
             return Err(io::Error::new(
@@ -308,7 +311,6 @@ fn decode_dns_name(pkt: &[u8], start: usize) -> io::Result<(String, usize)> {
 fn skip_dns_name(pkt: &[u8], pos: usize) -> io::Result<usize> {
     decode_dns_name(pkt, pos).map(|(_, end)| end)
 }
-
 
 #[cfg(test)]
 mod tests {

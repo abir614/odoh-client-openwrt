@@ -261,7 +261,9 @@ async fn exchange(
         let name = name.trim();
         let val = val.trim();
         if name.is_empty()
-            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
             || val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)
         {
             return Err(io::Error::new(
@@ -390,15 +392,20 @@ async fn read_chunked_body<R: AsyncRead + Unpin>(
             }
         }
 
-        if out.len().checked_add(chunk_size).filter(|n| *n <= MAX_BODY_BYTES).is_none() {
+        if out
+            .len()
+            .checked_add(chunk_size)
+            .filter(|n| *n <= MAX_BODY_BYTES)
+            .is_none()
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "chunked HTTP response exceeds maximum body size",
             ));
         }
-        let required = chunk_size.checked_add(2).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, "chunk size overflow")
-        })?;
+        let required = chunk_size
+            .checked_add(2)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "chunk size overflow"))?;
         read_pending_bytes(stream, pending, required).await?;
         if &pending[chunk_size..required] != b"\r\n" {
             return Err(io::Error::new(
@@ -546,7 +553,6 @@ fn hex_upper(n: u8) -> char {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -588,7 +594,9 @@ mod tests {
             writer.write_all(b" value\r\n\r\n").await.unwrap();
         });
 
-        let (body, reusable) = read_chunked_body(&mut reader, &mut Vec::new()).await.unwrap();
+        let (body, reusable) = read_chunked_body(&mut reader, &mut Vec::new())
+            .await
+            .unwrap();
         writer_task.await.unwrap();
         assert_eq!(body, b"Wiki");
         assert!(reusable);
@@ -598,7 +606,9 @@ mod tests {
     async fn chunked_parser_marks_extra_bytes_non_reusable() {
         let (mut writer, mut reader) = tokio::io::duplex(64);
         writer.write_all(b"0\r\n\r\nextra").await.unwrap();
-        let (body, reusable) = read_chunked_body(&mut reader, &mut Vec::new()).await.unwrap();
+        let (body, reusable) = read_chunked_body(&mut reader, &mut Vec::new())
+            .await
+            .unwrap();
         assert!(body.is_empty());
         assert!(!reusable);
     }
@@ -608,7 +618,9 @@ mod tests {
         let (mut writer, mut reader) = tokio::io::duplex(64);
         let size_line = format!("{:x}\r\n", MAX_BODY_BYTES + 1);
         writer.write_all(size_line.as_bytes()).await.unwrap();
-        let err = read_chunked_body(&mut reader, &mut Vec::new()).await.unwrap_err();
+        let err = read_chunked_body(&mut reader, &mut Vec::new())
+            .await
+            .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 
@@ -616,7 +628,9 @@ mod tests {
     async fn chunked_parser_rejects_malformed_trailers() {
         let (mut writer, mut reader) = tokio::io::duplex(64);
         writer.write_all(b"0\r\nmalformed\r\n\r\n").await.unwrap();
-        let err = read_chunked_body(&mut reader, &mut Vec::new()).await.unwrap_err();
+        let err = read_chunked_body(&mut reader, &mut Vec::new())
+            .await
+            .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 
@@ -624,7 +638,9 @@ mod tests {
     async fn chunked_parser_rejects_bad_payload_delimiter() {
         let (mut writer, mut reader) = tokio::io::duplex(64);
         writer.write_all(b"1\r\nx!!0\r\n\r\n").await.unwrap();
-        let err = read_chunked_body(&mut reader, &mut Vec::new()).await.unwrap_err();
+        let err = read_chunked_body(&mut reader, &mut Vec::new())
+            .await
+            .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 

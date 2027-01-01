@@ -193,7 +193,9 @@ impl Config {
                 "--odoh-config-hex" => {
                     let v = need_val()?;
                     if v.len() > MAX_STATIC_CONFIG_BYTES.saturating_mul(2) {
-                        return Err("--odoh-config-hex exceeds the maximum encoded size".to_string());
+                        return Err(
+                            "--odoh-config-hex exceeds the maximum encoded size".to_string()
+                        );
                     }
                     cfg.odoh_config_hex = Some(
                         decode_hex(&v).map_err(|e| format!("invalid --odoh-config-hex: {e}"))?,
@@ -340,10 +342,14 @@ impl Config {
         }
 
         if cfg.listen.len() > MAX_LISTENERS {
-            return Err(format!("at most {MAX_LISTENERS} listeners may be configured"));
+            return Err(format!(
+                "at most {MAX_LISTENERS} listeners may be configured"
+            ));
         }
         if cfg.upstreams.len() > MAX_UPSTREAMS {
-            return Err(format!("at most {MAX_UPSTREAMS} upstreams may be configured"));
+            return Err(format!(
+                "at most {MAX_UPSTREAMS} upstreams may be configured"
+            ));
         }
 
         if cfg.upstreams.len() != 1
@@ -415,7 +421,11 @@ fn ensure_leading_slash(s: &str) -> String {
 /// Parses `https://host[:port][/path]` or bare `host[:port][/path]`.
 pub fn parse_https_url(raw: &str) -> Result<Endpoint, String> {
     let raw = raw.trim();
-    if raw.is_empty() || raw.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace()) {
+    if raw.is_empty()
+        || raw
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
         return Err("URL must not be empty or contain whitespace/control characters".to_string());
     }
 
@@ -435,11 +445,17 @@ pub fn parse_https_url(raw: &str) -> Result<Endpoint, String> {
         None => (without_scheme, "/dns-query"),
     };
 
-    if authority.is_empty() || authority.contains('@') || authority.contains('?') || authority.contains('#') {
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.contains('?')
+        || authority.contains('#')
+    {
         return Err("invalid URL authority".to_string());
     }
     if path.contains('?') || path.contains('#') {
-        return Err("URL query strings and fragments are not supported in endpoint paths".to_string());
+        return Err(
+            "URL query strings and fragments are not supported in endpoint paths".to_string(),
+        );
     }
     if path.len() > MAX_REQUEST_PATH_BYTES
         || !path.starts_with('/')
@@ -491,7 +507,9 @@ pub fn parse_https_url(raw: &str) -> Result<Endpoint, String> {
                     || label.len() > 63
                     || label.starts_with('-')
                     || label.ends_with('-')
-                    || !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    || !label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
             })
         {
             return Err(format!("invalid DNS hostname '{host}'"));
@@ -574,7 +592,6 @@ OPTIONS:
     );
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -621,7 +638,9 @@ mod tests {
         assert!(!valid_request_path("/dns-query?token=x"));
         assert!(!valid_request_path("/dns-query#fragment"));
         assert!(!valid_request_path("/bad\\r\\nHeader: value"));
-        assert!(!valid_request_path(&format!("/{}", "x".repeat(MAX_REQUEST_PATH_BYTES))));
+        assert!(!valid_request_path(&format!(
+            "/{}",
+            "x".repeat(MAX_REQUEST_PATH_BYTES)
+        )));
     }
-
 }

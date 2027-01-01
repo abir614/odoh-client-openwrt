@@ -11,8 +11,8 @@ mod update;
 use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
 use std::thread;
+use std::time::Duration;
 
 use tokio::sync::{watch, Semaphore};
 
@@ -95,14 +95,7 @@ fn main() -> ExitCode {
         let handle = match thread::Builder::new()
             .name(format!("listener-{idx}"))
             .spawn(move || {
-                run_listener_thread(
-                    addr,
-                    cli,
-                    query_budget,
-                    connection_budget,
-                    rx,
-                    verbose,
-                )
+                run_listener_thread(addr, cli, query_budget, connection_budget, rx, verbose)
             }) {
             Ok(handle) => handle,
             Err(e) => {

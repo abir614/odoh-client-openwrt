@@ -134,8 +134,10 @@ impl OdohClient {
                     return Ok(resp);
                 }
                 Err(e) => {
-                    u.unhealthy_until_secs
-                        .store(now.saturating_add(UNHEALTHY_COOLDOWN_SECS), Ordering::Relaxed);
+                    u.unhealthy_until_secs.store(
+                        now.saturating_add(UNHEALTHY_COOLDOWN_SECS),
+                        Ordering::Relaxed,
+                    );
                     if self.verbose {
                         eprintln!("[odoh] upstream {} failed ({e}), failing over", u.label);
                     }
@@ -144,8 +146,7 @@ impl OdohClient {
             }
         }
 
-        Err(last_err
-            .unwrap_or_else(|| io::Error::other("all ODoH upstreams failed")))
+        Err(last_err.unwrap_or_else(|| io::Error::other("all ODoH upstreams failed")))
     }
 }
 
@@ -443,13 +444,10 @@ enum QueryError {
 impl QueryError {
     fn into_io(self) -> io::Error {
         match self {
-            QueryError::RefreshNeeded(msg) | QueryError::Fatal(msg) => {
-                io::Error::other(msg)
-            }
+            QueryError::RefreshNeeded(msg) | QueryError::Fatal(msg) => io::Error::other(msg),
         }
     }
 }
-
 
 #[cfg(test)]
 mod tests {

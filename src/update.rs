@@ -70,8 +70,12 @@ fn update() -> Result<(), String> {
         ));
     }
 
-    let arch = target_asset_arch()
-        .ok_or_else(|| format!("no published updater build for target architecture '{}'", std::env::consts::ARCH))?;
+    let arch = target_asset_arch().ok_or_else(|| {
+        format!(
+            "no published updater build for target architecture '{}'",
+            std::env::consts::ARCH
+        )
+    })?;
     let current_version = env!("CARGO_PKG_VERSION");
 
     let pid = std::process::id();
@@ -115,10 +119,7 @@ fn update() -> Result<(), String> {
     let install_tmp = TempDir::create(parent.join(format!(".odoh-client-update-{pid}")))
         .map_err(|e| format!("cannot create same-filesystem staging directory: {e}"))?;
     let new_binary = install_tmp.path().join("odoh-client.new");
-    let archive_member = format!(
-        "{}/odoh-client",
-        manifest.asset.trim_end_matches(".tar.gz")
-    );
+    let archive_member = format!("{}/odoh-client", manifest.asset.trim_end_matches(".tar.gz"));
 
     extract_binary(&archive, &archive_member, &new_binary)?;
     validate_elf(&new_binary, arch)?;
@@ -127,7 +128,10 @@ fn update() -> Result<(), String> {
     let backup = parent.join(".odoh-client.previous");
     if let Ok(metadata) = fs::symlink_metadata(&backup) {
         if !metadata.file_type().is_file() {
-            return Err("refusing to overwrite non-regular rollback path /usr/sbin/.odoh-client.previous".to_string());
+            return Err(
+                "refusing to overwrite non-regular rollback path /usr/sbin/.odoh-client.previous"
+                    .to_string(),
+            );
         }
         fs::remove_file(&backup)
             .map_err(|e| format!("cannot remove previous rollback file: {e}"))?;
@@ -152,8 +156,8 @@ fn update() -> Result<(), String> {
         .as_ref()
         .map(|status| status.success())
         .unwrap_or(false);
-    let service_started = restart_succeeded
-        && wait_for_service(&executable, Duration::from_secs(8));
+    let service_started =
+        restart_succeeded && wait_for_service(&executable, Duration::from_secs(8));
 
     if service_started {
         println!(
@@ -168,19 +172,21 @@ fn update() -> Result<(), String> {
             Err(error) => format!("could not restart service: {error}"),
             _ => "service did not appear in /proc after restart".to_string(),
         };
-            let failed = parent.join(format!(".odoh-client.failed-{pid}"));
-            let _ = fs::rename(&executable, &failed);
-            if let Err(rollback_error) = fs::rename(&backup, &executable) {
-                let _ = fs::rename(&failed, &executable);
-                return Err(format!(
-                    "{detail}; automatic rollback also failed: {rollback_error}"
-                ));
-            }
-            let _ = fs::remove_file(&failed);
-            sync_parent(parent);
-            let _ = Command::new("/etc/init.d/odoh-client").arg("restart").status();
-            Err(format!("{detail}; restored the previous binary"))
+        let failed = parent.join(format!(".odoh-client.failed-{pid}"));
+        let _ = fs::rename(&executable, &failed);
+        if let Err(rollback_error) = fs::rename(&backup, &executable) {
+            let _ = fs::rename(&failed, &executable);
+            return Err(format!(
+                "{detail}; automatic rollback also failed: {rollback_error}"
+            ));
         }
+        let _ = fs::remove_file(&failed);
+        sync_parent(parent);
+        let _ = Command::new("/etc/init.d/odoh-client")
+            .arg("restart")
+            .status();
+        Err(format!("{detail}; restored the previous binary"))
+    }
 }
 
 fn target_asset_arch() -> Option<&'static str> {
@@ -196,15 +202,9 @@ fn target_asset_arch() -> Option<&'static str> {
 
 fn fetch_manifest(directory: &Path, arch: &str) -> Result<Manifest, String> {
     let urls = [
-        format!(
-            "https://github.com/{OWNER}/{REPO}/releases/latest/download/UPDATE-MANIFEST.txt"
-        ),
-        format!(
-            "https://raw.githubusercontent.com/{OWNER}/{REPO}/main/update/stable.txt"
-        ),
-        format!(
-            "https://cdn.jsdelivr.net/gh/{OWNER}/{REPO}@main/update/stable.txt"
-        ),
+        format!("https://github.com/{OWNER}/{REPO}/releases/latest/download/UPDATE-MANIFEST.txt"),
+        format!("https://raw.githubusercontent.com/{OWNER}/{REPO}/main/update/stable.txt"),
+        format!("https://cdn.jsdelivr.net/gh/{OWNER}/{REPO}@main/update/stable.txt"),
     ];
     let mut errors = Vec::new();
     for (index, url) in urls.iter().enumerate() {
@@ -238,12 +238,22 @@ fn parse_manifest(input: &str, arch: &str) -> Result<Manifest, String> {
         let (key, value) = line
             .split_once('=')
             .ok_or_else(|| format!("invalid manifest line {}", line_number + 1))?;
-        if value.is_empty() || fields.insert(key.trim().to_string(), value.trim().to_string()).is_some() {
-            return Err(format!("empty or duplicate manifest field on line {}", line_number + 1));
+        if value.is_empty()
+            || fields
+                .insert(key.trim().to_string(), value.trim().to_string())
+                .is_some()
+        {
+            return Err(format!(
+                "empty or duplicate manifest field on line {}",
+                line_number + 1
+            ));
         }
     }
 
-    let version = fields.get("version").cloned().ok_or("manifest lacks version")?;
+    let version = fields
+        .get("version")
+        .cloned()
+        .ok_or("manifest lacks version")?;
     parse_version(&version)?;
     let tag = fields.get("tag").cloned().ok_or("manifest lacks tag")?;
     if tag != format!("v{version}") {
@@ -255,7 +265,9 @@ fn parse_manifest(input: &str, arch: &str) -> Result<Manifest, String> {
         .ok_or_else(|| format!("manifest has no asset for {arch}"))?;
     let expected_asset = format!("odoh-client-v{version}-openwrt-{arch}.tar.gz");
     if asset != expected_asset {
-        return Err("manifest asset name is not the expected architecture-specific filename".to_string());
+        return Err(
+            "manifest asset name is not the expected architecture-specific filename".to_string(),
+        );
     }
     let sha256 = fields
         .get(&format!("sha256.{arch}"))
@@ -275,9 +287,21 @@ fn parse_manifest(input: &str, arch: &str) -> Result<Manifest, String> {
 
 fn parse_version(version: &str) -> Result<(u64, u64, u64), String> {
     let mut parts = version.split('.');
-    let major = parts.next().ok_or("invalid version")?.parse().map_err(|_| "invalid major version")?;
-    let minor = parts.next().ok_or("invalid version")?.parse().map_err(|_| "invalid minor version")?;
-    let patch = parts.next().ok_or("invalid version")?.parse().map_err(|_| "invalid patch version")?;
+    let major = parts
+        .next()
+        .ok_or("invalid version")?
+        .parse()
+        .map_err(|_| "invalid major version")?;
+    let minor = parts
+        .next()
+        .ok_or("invalid version")?
+        .parse()
+        .map_err(|_| "invalid minor version")?;
+    let patch = parts
+        .next()
+        .ok_or("invalid version")?
+        .parse()
+        .map_err(|_| "invalid patch version")?;
     if parts.next().is_some() {
         return Err("version must be MAJOR.MINOR.PATCH".to_string());
     }
@@ -294,9 +318,17 @@ fn fetch_url(url: &str, destination: &Path, max_bytes: u64) -> Result<(), String
     }
     let _ = fs::remove_file(destination);
     let mut command = Command::new("uclient-fetch")
-        .arg("-T").arg("30").arg("-O").arg(destination).arg(url)
-        .stdout(Stdio::null()).stderr(Stdio::null()).spawn()
-        .map_err(|e| format!("OpenWrt uclient-fetch is required for verified HTTPS updates: {e}"))?;
+        .arg("-T")
+        .arg("30")
+        .arg("-O")
+        .arg(destination)
+        .arg(url)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| {
+            format!("OpenWrt uclient-fetch is required for verified HTTPS updates: {e}")
+        })?;
 
     let started = Instant::now();
     loop {
@@ -304,11 +336,16 @@ fn fetch_url(url: &str, destination: &Path, max_bytes: u64) -> Result<(), String
             Ok(Some(status)) if status.success() => return Ok(()),
             Ok(Some(_)) => {
                 let _ = fs::remove_file(destination);
-                return Err("uclient-fetch failed; no insecure downloader fallback is attempted".to_string());
+                return Err(
+                    "uclient-fetch failed; no insecure downloader fallback is attempted"
+                        .to_string(),
+                );
             }
             Ok(None) => {
                 if started.elapsed() > MAX_DOWNLOAD_TIME
-                    || fs::metadata(destination).map(|m| m.len() > max_bytes).unwrap_or(false)
+                    || fs::metadata(destination)
+                        .map(|m| m.len() > max_bytes)
+                        .unwrap_or(false)
                 {
                     let _ = command.kill();
                     let _ = command.wait();
@@ -392,8 +429,12 @@ fn extract_binary(archive: &Path, member: &str, destination: &Path) -> Result<()
         let _ = fs::remove_file(destination);
         return Err("extracted executable exceeds the maximum allowed size".to_string());
     }
-    output.sync_all().map_err(|e| format!("cannot sync staged executable: {e}"))?;
-    let status = child.wait().map_err(|e| format!("cannot wait for tar: {e}"))?;
+    output
+        .sync_all()
+        .map_err(|e| format!("cannot sync staged executable: {e}"))?;
+    let status = child
+        .wait()
+        .map_err(|e| format!("cannot wait for tar: {e}"))?;
     if !status.success() {
         let _ = fs::remove_file(destination);
         return Err("archive does not contain the expected executable".to_string());
@@ -423,9 +464,7 @@ fn validate_elf(path: &Path, arch: &str) -> Result<(), String> {
     if header[4] != expected_class {
         return Err("ELF class does not match the selected architecture".to_string());
     }
-    if (arch == "mips" && little_endian)
-        || (arch != "mips" && !little_endian)
-    {
+    if (arch == "mips" && little_endian) || (arch != "mips" && !little_endian) {
         return Err("ELF byte order does not match the selected architecture".to_string());
     }
     let machine = if little_endian {
@@ -531,9 +570,18 @@ mod tests {
 
     #[test]
     fn version_comparison_is_semantic() {
-        assert_eq!(compare_versions("0.1.5", "0.1.5").unwrap(), std::cmp::Ordering::Equal);
-        assert_eq!(compare_versions("0.1.5", "1.0.0").unwrap(), std::cmp::Ordering::Less);
-        assert_eq!(compare_versions("1.0.0", "0.1.5").unwrap(), std::cmp::Ordering::Greater);
+        assert_eq!(
+            compare_versions("0.1.5", "0.1.5").unwrap(),
+            std::cmp::Ordering::Equal
+        );
+        assert_eq!(
+            compare_versions("0.1.5", "1.0.0").unwrap(),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            compare_versions("1.0.0", "0.1.5").unwrap(),
+            std::cmp::Ordering::Greater
+        );
     }
 
     fn write_test_elf(path: &Path, class: u8, endian: u8, machine: u16) {
