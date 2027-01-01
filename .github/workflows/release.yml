@@ -334,13 +334,20 @@ jobs:
         env:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
-          cp release-assets/UPDATE-MANIFEST.txt /tmp/UPDATE-MANIFEST.txt
-          cp release-assets/UPDATE-MANIFEST.txt.sig /tmp/UPDATE-MANIFEST.txt.sig
-          git checkout -- update/stable.txt
-          rm -f update/stable.txt.sig
+          set -euo pipefail
+          MANIFEST_TMP="$RUNNER_TEMP/UPDATE-MANIFEST.txt"
+          SIGNATURE_TMP="$RUNNER_TEMP/UPDATE-MANIFEST.txt.sig"
+          cp release-assets/UPDATE-MANIFEST.txt "$MANIFEST_TMP"
+          cp release-assets/UPDATE-MANIFEST.txt.sig "$SIGNATURE_TMP"
+
+          # These files were generated during this job and are untracked in a
+          # fresh checkout. Remove them before syncing with the latest main.
+          rm -f update/stable.txt update/stable.txt.sig
           git pull --rebase origin main
-          cp /tmp/UPDATE-MANIFEST.txt update/stable.txt
-          cp /tmp/UPDATE-MANIFEST.txt.sig update/stable.txt.sig
+
+          mkdir -p update
+          install -m 0644 "$MANIFEST_TMP" update/stable.txt
+          install -m 0644 "$SIGNATURE_TMP" update/stable.txt.sig
           git add update/stable.txt update/stable.txt.sig
           if ! git diff --cached --quiet; then
             git commit -m "chore: publish updater manifest for ${VERSION}"
