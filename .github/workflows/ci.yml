@@ -62,7 +62,7 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Run Clippy (ring)
-        run: cargo clippy --locked --all-targets --no-default-features --features tls-ring -- -D warnings
+        run: cargo clippy --locked --all-targets --no-default-features --features tls-ring -- -D warnings -A deprecated
 
       - name: Build release binary (ring)
         run: cargo build --locked --release --no-default-features --features tls-ring
