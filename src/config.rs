@@ -51,6 +51,7 @@ const MAX_BOOTSTRAP_SERVERS: usize = 8;
 const MAX_STATIC_CONFIG_BYTES: usize = 128 * 1024;
 const MAX_CONFIG_REFRESH_SECS: u64 = 7 * 24 * 60 * 60;
 const MAX_TIMEOUT_MS: u64 = 60_000;
+const MAX_QUERY_TIMEOUT_MS: u64 = 120_000;
 const MAX_REQUEST_PATH_BYTES: usize = 2048;
 
 #[derive(Debug, Clone)]
@@ -65,8 +66,10 @@ pub struct Config {
     pub bootstrap: Vec<SocketAddr>,
     /// Periodic interval to refresh `ObliviousDoHConfigs` from each target.
     pub config_refresh: Duration,
-    /// Upstream HTTPS request timeout.
+    /// Per-operation upstream HTTPS timeout.
     pub timeout: Duration,
+    /// Overall deadline covering all upstream attempts for one DNS query.
+    pub query_timeout: Duration,
     /// Block-aligned padding size (bytes) for ODoH queries (0 = disabled, default 128).
     pub padding: usize,
     /// Maximum concurrent in-flight DNS queries.
@@ -84,6 +87,7 @@ impl Default for Config {
             bootstrap: Vec::new(),
             config_refresh: Duration::from_secs(3600),
             timeout: Duration::from_secs(5),
+            query_timeout: Duration::from_secs(15),
             padding: 128,
             max_concurrency: 16,
             verbose: false,
@@ -247,13 +251,12 @@ impl Config {
                 }
                 "--timeout" => {
                     let v = need_val()?;
-                    let ms: u64 = v
-                        .parse()
-                        .map_err(|e| format!("invalid --timeout '{v}': {e}"))?;
-                    if ms > MAX_TIMEOUT_MS {
-                        return Err(format!("--timeout must not exceed {MAX_TIMEOUT_MS} ms"));
-                    }
-                    cfg.timeout = Duration::from_millis(ms.max(250));
+                    cfg.timeout = parse_timeout_ms(&v, "--timeout", MAX_TIMEOUT_MS)?;
+                }
+                "--query-timeout" => {
+                    let v = need_val()?;
+                    cfg.query_timeout =
+                        parse_timeout_ms(&v, "--query-timeout", MAX_QUERY_TIMEOUT_MS)?;
                 }
                 "--padding" => {
                     let v = need_val()?;
@@ -384,6 +387,16 @@ impl Config {
 
         Ok(Some(cfg))
     }
+}
+
+fn parse_timeout_ms(value: &str, option: &str, maximum: u64) -> Result<Duration, String> {
+    let ms: u64 = value
+        .parse()
+        .map_err(|e| format!("invalid {option} '{value}': {e}"))?;
+    if ms > maximum {
+        return Err(format!("{option} must not exceed {maximum} ms"));
+    }
+    Ok(Duration::from_millis(ms.max(250)))
 }
 
 /// Parses `<proxy_https_url>,<target_host[:port][/path]>` (also accepts `|` as separator).
@@ -594,7 +607,8 @@ OPTIONS:
         --proxy-ip <IP>            Static IP override for proxy (single upstream only)
         --target-ip <IP>           Static IP override for target (single upstream only)
         --config-refresh <SECS>    ObliviousDoHConfigs refresh interval [default: 3600]
-        --timeout <MS>             Upstream HTTPS timeout in milliseconds [default: 5000]
+        --timeout <MS>             Per-operation HTTPS timeout in milliseconds [default: 5000]
+        --query-timeout <MS>       Overall DNS query deadline, including failover [default: 15000]
         --padding <BYTES>          Block-aligned ODoH query padding (0 = off, max 4096) [default: 128]
         --max-concurrency <N>      Max concurrent DNS queries (1..=32) [default: 16]
     -v, --verbose                  Enable verbose logging to stderr
@@ -612,6 +626,25 @@ mod tests {
     #[test]
     fn default_listener_uses_loopback_port_5300() {
         assert_eq!(DEFAULT_LISTEN, &["127.0.0.1:5300"]);
+    }
+
+    #[test]
+    fn query_timeout_defaults_to_fifteen_seconds() {
+        assert_eq!(Config::default().query_timeout, Duration::from_secs(15));
+    }
+
+    #[test]
+    fn timeout_values_are_clamped_and_bounded() {
+        assert_eq!(
+            parse_timeout_ms("1", "--query-timeout", MAX_QUERY_TIMEOUT_MS).unwrap(),
+            Duration::from_millis(250)
+        );
+        assert_eq!(
+            parse_timeout_ms("120000", "--query-timeout", MAX_QUERY_TIMEOUT_MS).unwrap(),
+            Duration::from_secs(120)
+        );
+        assert!(parse_timeout_ms("120001", "--query-timeout", MAX_QUERY_TIMEOUT_MS).is_err());
+        assert!(parse_timeout_ms("invalid", "--query-timeout", MAX_QUERY_TIMEOUT_MS).is_err());
     }
 
     #[test]
