@@ -215,8 +215,8 @@ fn fetch_manifest(directory: &Path, arch: &str) -> Result<Manifest, String> {
             check_file_size(&signature_path, 256, "manifest signature")
                 .map_err(|e| e.to_string())?;
 
-            let manifest_bytes = fs::read(&path)
-                .map_err(|e| format!("cannot read update manifest: {e}"))?;
+            let manifest_bytes =
+                fs::read(&path).map_err(|e| format!("cannot read update manifest: {e}"))?;
             let signature_hex = fs::read_to_string(&signature_path)
                 .map_err(|e| format!("cannot read manifest signature: {e}"))?;
             verify_manifest_signature(&manifest_bytes, &signature_hex)?;
@@ -235,10 +235,8 @@ fn fetch_manifest(directory: &Path, arch: &str) -> Result<Manifest, String> {
 }
 
 const UPDATE_SIGNING_PUBLIC_KEY: [u8; 32] = [
-    0xf9, 0x03, 0x3d, 0x73, 0x86, 0xa7, 0xea, 0x8b,
-    0x20, 0x89, 0xc0, 0xd0, 0x92, 0xb1, 0x5d, 0x3a,
-    0xab, 0x3e, 0xda, 0x88, 0x9e, 0xc5, 0xaa, 0x80,
-    0xee, 0x10, 0x32, 0x6e, 0x0e, 0xc2, 0x61, 0xeb,
+    0xf9, 0x03, 0x3d, 0x73, 0x86, 0xa7, 0xea, 0x8b, 0x20, 0x89, 0xc0, 0xd0, 0x92, 0xb1, 0x5d, 0x3a,
+    0xab, 0x3e, 0xda, 0x88, 0x9e, 0xc5, 0xaa, 0x80, 0xee, 0x10, 0x32, 0x6e, 0x0e, 0xc2, 0x61, 0xeb,
 ];
 
 fn decode_hex<const N: usize>(input: &str) -> Result<[u8; N], String> {
@@ -261,7 +259,11 @@ fn decode_hex<const N: usize>(input: &str) -> Result<[u8; N], String> {
     Ok(output)
 }
 
-fn verify_ed25519(public_key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> Result<(), String> {
+fn verify_ed25519(
+    public_key: &[u8; 32],
+    message: &[u8],
+    signature: &[u8; 64],
+) -> Result<(), String> {
     aws_lc_rs::signature::UnparsedPublicKey::new(&aws_lc_rs::signature::ED25519, public_key)
         .verify(message, signature)
         .map_err(|_| "Ed25519 signature verification failed".to_string())
@@ -605,17 +607,16 @@ mod tests {
 
     #[test]
     fn verifies_rfc8032_ed25519_test_vector() {
-        let public_key = decode_hex::<32>(
-            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
-        ).unwrap();
-        let signature = decode_hex::<64>(
-            concat!(
-                "e5564300c360ac729086e2cc806e828a",
-                "84877f1eb8e5d974d873e06522490155",
-                "5fb8821590a33bacc61e39701cf9b46b",
-                "d25bf5f0595bbe24655141438e7a100b"
-            ),
-        ).unwrap();
+        let public_key =
+            decode_hex::<32>("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+                .unwrap();
+        let signature = decode_hex::<64>(concat!(
+            "e5564300c360ac729086e2cc806e828a",
+            "84877f1eb8e5d974d873e06522490155",
+            "5fb8821590a33bacc61e39701cf9b46b",
+            "d25bf5f0595bbe24655141438e7a100b"
+        ))
+        .unwrap();
         assert!(verify_ed25519(&public_key, b"", &signature).is_ok());
         assert!(verify_ed25519(&public_key, b"tampered", &signature).is_err());
     }
