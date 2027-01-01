@@ -205,14 +205,24 @@ fn fetch_manifest(directory: &Path, arch: &str) -> Result<Manifest, String> {
     let mut errors = Vec::new();
     for (index, url) in urls.iter().enumerate() {
         let path = directory.join(format!("manifest-{index}.txt"));
+        let signature_path = directory.join(format!("manifest-{index}.txt.sig"));
         match fetch_url(url, &path, MAX_MANIFEST_BYTES).and_then(|_| {
             check_file_size(&path, MAX_MANIFEST_BYTES, "update manifest")
                 .map_err(|e| e.to_string())?;
-            let mut content = String::new();
-            File::open(&path)
-                .and_then(|mut file| file.read_to_string(&mut content))
+            let signature_url = format!("{url}.sig");
+            fetch_url(&signature_url, &signature_path, 256)
+                .map_err(|e| format!("cannot retrieve detached manifest signature: {e}"))?;
+            check_file_size(&signature_path, 256, "manifest signature")
+                .map_err(|e| e.to_string())?;
+
+            let manifest_bytes = fs::read(&path)
                 .map_err(|e| format!("cannot read update manifest: {e}"))?;
-            parse_manifest(&content, arch)
+            let signature_hex = fs::read_to_string(&signature_path)
+                .map_err(|e| format!("cannot read manifest signature: {e}"))?;
+            verify_manifest_signature(&manifest_bytes, &signature_hex)?;
+            let content = std::str::from_utf8(&manifest_bytes)
+                .map_err(|_| "update manifest is not valid UTF-8".to_string())?;
+            parse_manifest(content, arch)
         }) {
             Ok(manifest) => return Ok(manifest),
             Err(error) => errors.push(format!("{url}: {error}")),
@@ -222,6 +232,43 @@ fn fetch_manifest(directory: &Path, arch: &str) -> Result<Manifest, String> {
         "could not retrieve a valid update manifest from either source ({})",
         errors.join("; ")
     ))
+}
+
+const UPDATE_SIGNING_PUBLIC_KEY: [u8; 32] = [
+    0xf9, 0x03, 0x3d, 0x73, 0x86, 0xa7, 0xea, 0x8b,
+    0x20, 0x89, 0xc0, 0xd0, 0x92, 0xb1, 0x5d, 0x3a,
+    0xab, 0x3e, 0xda, 0x88, 0x9e, 0xc5, 0xaa, 0x80,
+    0xee, 0x10, 0x32, 0x6e, 0x0e, 0xc2, 0x61, 0xeb,
+];
+
+fn decode_signature_hex(input: &str) -> Result<[u8; 64], String> {
+    let value = input.trim();
+    if value.len() != 128 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("manifest signature must be exactly 128 hexadecimal characters".to_string());
+    }
+    let mut signature = [0u8; 64];
+    for (index, pair) in value.as_bytes().chunks_exact(2).enumerate() {
+        let digit = |byte: u8| -> u8 {
+            match byte {
+                b'0'..=b'9' => byte - b'0',
+                b'a'..=b'f' => byte - b'a' + 10,
+                b'A'..=b'F' => byte - b'A' + 10,
+                _ => unreachable!(),
+            }
+        };
+        signature[index] = (digit(pair[0]) << 4) | digit(pair[1]);
+    }
+    Ok(signature)
+}
+
+fn verify_manifest_signature(manifest: &[u8], signature_hex: &str) -> Result<(), String> {
+    let signature = decode_signature_hex(signature_hex)?;
+    aws_lc_rs::signature::UnparsedPublicKey::new(
+        &aws_lc_rs::signature::ED25519,
+        &UPDATE_SIGNING_PUBLIC_KEY,
+    )
+    .verify(manifest, &signature)
+    .map_err(|_| "update manifest Ed25519 signature verification failed".to_string())
 }
 
 fn parse_manifest(input: &str, arch: &str) -> Result<Manifest, String> {
@@ -553,6 +600,13 @@ fn is_root() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_malformed_manifest_signatures() {
+        assert!(decode_signature_hex("not-a-signature").is_err());
+        assert!(decode_signature_hex(&"00".repeat(63)).is_err());
+        assert!(verify_manifest_signature(b"version=0.1.5", &"00".repeat(64)).is_err());
+    }
 
     #[test]
     fn parses_architecture_specific_manifest() {
