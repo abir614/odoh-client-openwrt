@@ -183,8 +183,7 @@ impl Config {
                 "--odoh-config-hex" => {
                     let v = need_val()?;
                     cfg.odoh_config_hex = Some(
-                        decode_hex(&v)
-                            .map_err(|e| format!("invalid --odoh-config-hex: {e}"))?,
+                        decode_hex(&v).map_err(|e| format!("invalid --odoh-config-hex: {e}"))?,
                     );
                 }
                 "-b" | "--bootstrap" => {
