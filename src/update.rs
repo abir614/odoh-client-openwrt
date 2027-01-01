@@ -587,8 +587,14 @@ fn restart_service(timeout: Duration) -> io::Result<std::process::ExitStatus> {
         .spawn()?;
     let started = Instant::now();
     loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(status);
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) => {}
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
         }
         if started.elapsed() >= timeout {
             let _ = child.kill();
