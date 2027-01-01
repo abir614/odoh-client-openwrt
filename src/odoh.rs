@@ -143,8 +143,7 @@ impl OdohClient {
             }
         }
 
-        Err(last_err
-            .unwrap_or_else(|| io::Error::other("all ODoH upstreams failed")))
+        Err(last_err.unwrap_or_else(|| io::Error::other("all ODoH upstreams failed")))
     }
 }
 
@@ -380,9 +379,7 @@ enum QueryError {
 impl QueryError {
     fn into_io(self) -> io::Error {
         match self {
-            QueryError::RefreshNeeded(msg) | QueryError::Fatal(msg) => {
-                io::Error::other(msg)
-            }
+            QueryError::RefreshNeeded(msg) | QueryError::Fatal(msg) => io::Error::other(msg),
         }
     }
 }
