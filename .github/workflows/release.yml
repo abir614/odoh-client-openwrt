@@ -148,13 +148,13 @@ jobs:
             arch_label: armv7
           # Tier 3 MIPS musl targets (nightly + build-std, common on OpenWrt ramips/ath79)
           - target: mipsel-unknown-linux-musl
-            toolchain: nightly-2026-12-31
+            toolchain: nightly-2027-01-01
             tls_features: tls-aws-lc-rs
             extra_args: "-Z build-std=std,panic_abort"
             use_cross: true
             arch_label: mipsel
           - target: mips-unknown-linux-musl
-            toolchain: nightly-2026-12-31
+            toolchain: nightly-2027-01-01
             tls_features: tls-aws-lc-rs
             extra_args: "-Z build-std=std,panic_abort"
             use_cross: true
@@ -305,8 +305,10 @@ jobs:
         env:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
+          cp release-assets/UPDATE-MANIFEST.txt /tmp/UPDATE-MANIFEST.txt
+          git checkout -- update/stable.txt
           git pull --rebase origin main
-          cp release-assets/UPDATE-MANIFEST.txt update/stable.txt
+          cp /tmp/UPDATE-MANIFEST.txt update/stable.txt
           git add update/stable.txt
           if ! git diff --cached --quiet; then
             git commit -m "chore: publish updater manifest for ${VERSION}"

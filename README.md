@@ -57,7 +57,7 @@ See [.cargo/config.toml](.cargo/config.toml) for linker configuration hints.
 For the big-endian ath79/MIPS target, install nightly Rust with `rust-src` and `cross` 0.2.5, then build with:
 
 ```sh
-cross +nightly-2026-12-31 build --locked --release \
+cross +nightly-2027-01-01 build --locked --release \
   --target mips-unknown-linux-musl \
   --no-default-features --features tls-aws-lc-rs \
   -Z build-std=std,panic_abort

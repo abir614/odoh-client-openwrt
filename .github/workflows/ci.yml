@@ -78,7 +78,7 @@ jobs:
       - name: Install nightly Rust
         uses: dtolnay/rust-toolchain@efa25f7f19611383d5b0ccf2d1c8914531636bf9
         with:
-          toolchain: nightly-2026-12-31
+          toolchain: nightly-2027-01-01
           components: rust-src
 
       - name: Install cross
