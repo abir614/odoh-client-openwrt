@@ -245,7 +245,7 @@ fn decode_hex<const N: usize>(input: &str) -> Result<[u8; N], String> {
         return Err(format!("hex value must be exactly {} characters", N * 2));
     }
     let mut output = [0u8; N];
-    for (index, pair) in value.as_bytes().chunks_exact(2).enumerate() {
+    for (index, pair) in value.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         let digit = |byte: u8| -> u8 {
             match byte {
                 b'0'..=b'9' => byte - b'0',
