@@ -100,7 +100,7 @@ fn update() -> Result<(), String> {
         "https://github.com/{OWNER}/{REPO}/releases/download/{}/{}",
         manifest.tag, manifest.asset
     );
-    fetch_url(&download_url, &archive)
+    fetch_url(&download_url, &archive, MAX_ARCHIVE_BYTES)
         .map_err(|e| format!("release download failed: {e}"))?;
     check_file_size(&archive, MAX_ARCHIVE_BYTES, "release archive")?;
 
@@ -181,7 +181,6 @@ fn update() -> Result<(), String> {
             let _ = Command::new("/etc/init.d/odoh-client").arg("restart").status();
             Err(format!("{detail}; restored the previous binary"))
         }
-    }
 }
 
 fn target_asset_arch() -> Option<&'static str> {
@@ -210,7 +209,7 @@ fn fetch_manifest(directory: &Path, arch: &str) -> Result<Manifest, String> {
     let mut errors = Vec::new();
     for (index, url) in urls.iter().enumerate() {
         let path = directory.join(format!("manifest-{index}.txt"));
-        match fetch_url(url, &path).and_then(|_| {
+        match fetch_url(url, &path, MAX_MANIFEST_BYTES).and_then(|_| {
             check_file_size(&path, MAX_MANIFEST_BYTES, "update manifest")
                 .map_err(|e| e.to_string())?;
             let mut content = String::new();
@@ -289,7 +288,7 @@ fn compare_versions(left: &str, right: &str) -> Result<std::cmp::Ordering, Strin
     Ok(parse_version(left)?.cmp(&parse_version(right)?))
 }
 
-fn fetch_url(url: &str, destination: &Path) -> Result<(), String> {
+fn fetch_url(url: &str, destination: &Path, max_bytes: u64) -> Result<(), String> {
     if !url.starts_with("https://") {
         return Err("refusing non-HTTPS update URL".to_string());
     }
@@ -309,7 +308,7 @@ fn fetch_url(url: &str, destination: &Path) -> Result<(), String> {
             }
             Ok(None) => {
                 if started.elapsed() > MAX_DOWNLOAD_TIME
-                    || fs::metadata(destination).map(|m| m.len() > MAX_ARCHIVE_BYTES.max(MAX_MANIFEST_BYTES)).unwrap_or(false)
+                    || fs::metadata(destination).map(|m| m.len() > max_bytes).unwrap_or(false)
                 {
                     let _ = command.kill();
                     let _ = command.wait();

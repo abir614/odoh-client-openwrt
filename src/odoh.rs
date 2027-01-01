@@ -92,7 +92,10 @@ impl OdohClient {
         for u in &self.upstreams {
             match u.get_config(false).await {
                 Ok(_) => eprintln!("[odoh] ready: {}", u.label),
-                Err(e) => eprintln!("[odoh] warning: {} initial config fetch failed ({e}); will retry on demand", u.label),
+                Err(e) => eprintln!(
+                    "[odoh] warning: {} initial config fetch failed ({e}); will retry on demand",
+                    u.label
+                ),
             }
         }
     }
@@ -141,9 +144,8 @@ impl OdohClient {
             }
         }
 
-        Err(last_err.unwrap_or_else(|| {
-            io::Error::new(io::ErrorKind::Other, "all ODoH upstreams failed")
-        }))
+        Err(last_err
+            .unwrap_or_else(|| io::Error::new(io::ErrorKind::Other, "all ODoH upstreams failed")))
     }
 }
 
@@ -425,16 +427,12 @@ fn parse_odoh_config(bytes: &[u8]) -> io::Result<ObliviousDoHConfigContents> {
         ));
     }
 
-    configs
-        .into_iter()
-        .next()
-        .map(Into::into)
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "ObliviousDoHConfigs contained no supported config",
-            )
-        })
+    configs.into_iter().next().map(Into::into).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "ObliviousDoHConfigs contained no supported config",
+        )
+    })
 }
 
 enum QueryError {

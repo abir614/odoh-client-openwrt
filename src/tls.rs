@@ -32,6 +32,10 @@ pub fn build_tls_connector() -> io::Result<TlsConnector> {
 }
 
 pub fn server_name(host: &str) -> io::Result<ServerName<'static>> {
-    ServerName::try_from(host.to_owned())
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, format!("invalid TLS host '{host}': {e}")))
+    ServerName::try_from(host.to_owned()).map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid TLS host '{host}': {e}"),
+        )
+    })
 }
