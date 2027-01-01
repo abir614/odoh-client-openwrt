@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  validate:
+    name: Format, lint, and test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.0.0
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@efa25f7f19611383d5b0ccf2d1c8914531636bf9 # pinned stable toolchain action
+        with:
+          toolchain: 1.101.0
+          components: rustfmt, clippy
+
+      - name: Generate dependency lockfile if absent
+        run: |
+          if [ ! -f Cargo.lock ]; then cargo generate-lockfile; fi
+
+      - name: Upload dependency lockfile
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: cargo-lockfile
+          path: Cargo.lock
+          if-no-files-found: error
+
+      - name: Audit dependency advisories
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Test RustCrypto TLS backend
+        run: cargo test --locked --all-targets
+
+      - name: Test ring TLS backend
+        run: cargo test --locked --all-targets --no-default-features --features tls-ring
+
+      - name: Run Clippy (RustCrypto)
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Run Clippy (ring)
+        run: cargo clippy --locked --all-targets --no-default-features --features tls-ring -- -D warnings -A deprecated
+
+      - name: Build release binary (ring)
+        run: cargo build --locked --release --no-default-features --features tls-ring

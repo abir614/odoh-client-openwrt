@@ -123,7 +123,10 @@ fn build_dns_query(txid: u16, host: &str, qtype: u16) -> io::Result<Vec<u8>> {
 
 fn parse_dns_answer(pkt: &[u8], expected_txid: u16, want_qtype: u16) -> io::Result<Option<IpAddr>> {
     if pkt.len() < 12 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "short DNS packet"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "short DNS packet",
+        ));
     }
     let txid = u16::from_be_bytes([pkt[0], pkt[1]]);
     if txid != expected_txid {

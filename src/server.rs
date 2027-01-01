@@ -112,7 +112,7 @@ async fn handle_tcp_conn(mut stream: TcpStream, client: Arc<OdohClient>) -> io::
         }
 
         let msg_len = u16::from_be_bytes(len_buf) as usize;
-        if msg_len < DNS_HEADER_LEN || msg_len > MAX_TCP_QUERY {
+        if !(DNS_HEADER_LEN..=MAX_TCP_QUERY).contains(&msg_len) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "invalid TCP DNS message length",

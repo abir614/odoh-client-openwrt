@@ -183,8 +183,7 @@ impl Config {
                 "--odoh-config-hex" => {
                     let v = need_val()?;
                     cfg.odoh_config_hex = Some(
-                        decode_hex(&v)
-                            .map_err(|e| format!("invalid --odoh-config-hex: {e}"))?,
+                        decode_hex(&v).map_err(|e| format!("invalid --odoh-config-hex: {e}"))?,
                     );
                 }
                 "-b" | "--bootstrap" => {
@@ -406,7 +405,7 @@ pub fn decode_hex(s: &str) -> Result<Vec<u8>, String> {
         return Err("hex string must have even length".to_string());
     }
     let mut out = Vec::with_capacity(cleaned.len() / 2);
-    for pair in cleaned.chunks_exact(2) {
+    for pair in cleaned.chunks(2) {
         let hi = hex_nibble(pair[0])?;
         let lo = hex_nibble(pair[1])?;
         out.push((hi << 4) | lo);

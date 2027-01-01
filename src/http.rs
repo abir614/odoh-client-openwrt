@@ -405,7 +405,10 @@ fn find_crlf(buf: &[u8]) -> Option<usize> {
 fn parse_status_code(status_line: &str) -> io::Result<u16> {
     let mut parts = status_line.split_whitespace();
     let version = parts.next().ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidData, "missing HTTP version in status line")
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "missing HTTP version in status line",
+        )
     })?;
     if !version.starts_with("HTTP/") {
         return Err(io::Error::new(
@@ -413,9 +416,9 @@ fn parse_status_code(status_line: &str) -> io::Result<u16> {
             "invalid HTTP version in status line",
         ));
     }
-    let code_str = parts.next().ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidData, "missing HTTP status code")
-    })?;
+    let code_str = parts
+        .next()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing HTTP status code"))?;
     code_str
         .parse::<u16>()
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid HTTP status code"))
