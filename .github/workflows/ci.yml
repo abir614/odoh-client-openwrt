@@ -128,11 +128,13 @@ jobs:
           tool: cross@0.2.5
 
       - name: Cross-build ath79-compatible MIPS binary
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
         run: cross build --locked --release --target mips-unknown-linux-musl --no-default-features --features tls-aws-lc-rs -Z build-std=std,panic_abort
 
       - name: Cross-build MIPSel binary (AWS-LC)
         env:
-          RUSTFLAGS: -C relocation-model=static
+          RUSTFLAGS: -C relocation-model=static -C target-feature=+crt-static
           CC_mipsel_unknown_linux_musl: mipsel-linux-muslsf-gcc
           AR_mipsel_unknown_linux_musl: mipsel-linux-muslsf-ar
         run: cross build --locked --release --target mipsel-unknown-linux-musl --no-default-features --features tls-aws-lc-rs -Z build-std=std,panic_abort
