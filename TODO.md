@@ -14,7 +14,6 @@ this list when work begins or is completed.
 
 ## Next: finish reliability work after PR #14
 
-- [ ] Review upstream retry, failover, and unhealthy-upstream behavior end to end; add focused tests for retry exhaustion and failover edge cases.
 - [ ] Define and align DNS message-size limits across the client, relay, and target; test boundary and oversized-message behavior.
 - [ ] Add fault-injection tests for connection refusal, reset, interrupted reads/writes, malformed HTTP responses, and recovery.
 - [ ] Test concurrency limits under load and prove they bound memory use on constrained devices.
