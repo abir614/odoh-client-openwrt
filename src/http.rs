@@ -598,7 +598,7 @@ mod tests {
         assert!(find_bounded_header_end(&vec![b'a'; MAX_HEADER_BYTES]).is_err());
         assert_eq!(
             find_bounded_header_end(b"HTTP/1.1 200 OK\r\n\r\n").unwrap(),
-            Some(22)
+            Some(15)
         );
     }
 
