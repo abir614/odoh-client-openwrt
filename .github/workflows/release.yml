@@ -270,6 +270,34 @@ jobs:
           cat release-assets/SHA256SUMS.txt
           cat update/stable.txt
 
+      - name: Sign update manifest with Ed25519
+        env:
+          ODOH_UPDATE_SIGNING_PRIVATE_KEY: ${{ secrets.ODOH_UPDATE_SIGNING_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$ODOH_UPDATE_SIGNING_PRIVATE_KEY" || {
+            echo "::error::ODOH_UPDATE_SIGNING_PRIVATE_KEY repository secret is required"
+            exit 1
+          }
+          KEY_FILE="$RUNNER_TEMP/odoh-update-signing.pem"
+          SIG_FILE="$RUNNER_TEMP/odoh-update-manifest.sig"
+          printf '%s' "$ODOH_UPDATE_SIGNING_PRIVATE_KEY" > "$KEY_FILE"
+          chmod 600 "$KEY_FILE"
+
+          ACTUAL_PUBLIC_KEY=$(openssl pkey -in "$KEY_FILE" -pubout -outform DER | tail -c 32 | xxd -p -c 64)
+          EXPECTED_PUBLIC_KEY="f9033d7386a7ea8b2089c0d092b15d3aab3eda889ec5aa80ee10326e0ec261eb"
+          if [ "$ACTUAL_PUBLIC_KEY" != "$EXPECTED_PUBLIC_KEY" ]; then
+            echo "::error::Signing secret does not match the updater's pinned Ed25519 public key"
+            exit 1
+          fi
+
+          openssl pkeyutl -sign -rawin -inkey "$KEY_FILE" \
+            -in release-assets/UPDATE-MANIFEST.txt -out "$SIG_FILE"
+          xxd -p -c 256 "$SIG_FILE" > release-assets/UPDATE-MANIFEST.txt.sig
+          test "$(wc -c < release-assets/UPDATE-MANIFEST.txt.sig)" -eq 129
+          rm -f "$KEY_FILE" "$SIG_FILE"
+          echo "Ed25519 manifest signature created and public-key match confirmed."
+
       - name: Commit version metadata and lockfile
         env:
           VERSION: ${{ needs.version.outputs.version }}
@@ -297,6 +325,7 @@ jobs:
             release-assets/*.tar.gz
             release-assets/SHA256SUMS.txt
             release-assets/UPDATE-MANIFEST.txt
+            release-assets/UPDATE-MANIFEST.txt.sig
           overwrite_files: true
           generate_release_notes: false
           body: ${{ needs.version.outputs.mode == 'maintenance' && 'Maintenance rebuild of the existing release. No new version or tag was created.' || 'Major release.' }}
@@ -306,10 +335,13 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           cp release-assets/UPDATE-MANIFEST.txt /tmp/UPDATE-MANIFEST.txt
+          cp release-assets/UPDATE-MANIFEST.txt.sig /tmp/UPDATE-MANIFEST.txt.sig
           git checkout -- update/stable.txt
+          rm -f update/stable.txt.sig
           git pull --rebase origin main
           cp /tmp/UPDATE-MANIFEST.txt update/stable.txt
-          git add update/stable.txt
+          cp /tmp/UPDATE-MANIFEST.txt.sig update/stable.txt.sig
+          git add update/stable.txt update/stable.txt.sig
           if ! git diff --cached --quiet; then
             git commit -m "chore: publish updater manifest for ${VERSION}"
             git push origin HEAD:main
