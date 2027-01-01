@@ -505,8 +505,15 @@ fn extract_binary(archive: &Path, member: &str, destination: &Path) -> Result<()
         .ok_or_else(|| "cannot capture tar output".to_string())?;
     let mut output = output;
     let mut limited = stdout.take(MAX_BINARY_BYTES + 1);
-    let copied = io::copy(&mut limited, &mut output)
-        .map_err(|e| format!("cannot extract staged executable: {e}"))?;
+    let copied = match io::copy(&mut limited, &mut output) {
+        Ok(copied) => copied,
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = fs::remove_file(destination);
+            return Err(format!("cannot extract staged executable: {error}"));
+        }
+    };
     drop(limited);
     if copied > MAX_BINARY_BYTES {
         let _ = child.kill();
