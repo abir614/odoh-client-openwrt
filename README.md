@@ -94,7 +94,7 @@ You can pass `--upstream` (`-u`) as many times as you like for **round-robin loa
 
 ```sh
 odoh-client \
-  --listen 127.0.0.1:5650 \
+  --listen 127.0.0.1:5300 \
   --upstream https://odoh-relay.numa.rs/relay,odoh.cloudflare-dns.com \
   --upstream https://odoh-relay.edgecompute.app/,odoh.cloudflare-dns.com \
   --bootstrap 1.1.1.2:53,9.9.9.11:53 \
