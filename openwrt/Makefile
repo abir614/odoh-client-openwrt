@@ -29,7 +29,7 @@ define Package/odoh-client/conffiles
 /etc/config/odoh-client
 endef
 
-# Expects a pre-built static musl binary placed at ./files/odoh-client
+# Expects a pre-built musl binary placed at ./files/odoh-client
 # or override Build/Compile to invoke `cargo build --release --target ...`.
 define Build/Compile
 	true
