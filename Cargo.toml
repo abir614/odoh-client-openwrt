@@ -1,6 +1,6 @@
 [package]
 name = "odoh-client"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2021"
 description = "Rust-based Oblivious DoH (ODoH / RFC 9230) local DNS forwarder optimized for OpenWrt"
 license = "MIT OR Apache-2.0"
