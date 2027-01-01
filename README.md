@@ -35,7 +35,7 @@ A lightweight, **Rust-based** [Oblivious DNS over HTTPS (ODoH / RFC 9230)](https
   - The package template expects a prebuilt binary at `openwrt/files/odoh-client`; copy the matching binary from a release archive there before building an `.ipk`.
   - The service runs as the unprivileged `nobody:nogroup` account; the default loopback listener requires no elevated privileges.
 
-> **TLS build note:** Rustls uses its first-party AWS-LC provider. AWS-LC supports MIPS Linux builds, but those targets require nightly Rust and a target C/C++ toolchain. The release workflow builds MIPS targets with `cross` and `-Z build-std=std,panic_abort`. A successful cross-build still needs runtime verification on the target router.
+> **TLS build note:** Rustls uses its first-party AWS-LC provider. AWS-LC supports MIPS Linux builds, but those targets require nightly Rust and a target C/C++ toolchain. The release workflow builds MIPS targets with `cross` and `-Z build-std=std,panic_abort`. > **MIPS runtime note:** The current MIPS cross-toolchain emits ELF32 O32 MIPS32r2 soft-float binaries dynamically linked to the OpenWrt musl runtime and `libgcc_s.so.1`. The ath79 big-endian binary expects `/lib/ld-musl-mips-sf.so.1`; the OpenWrt package template declares `libgcc` as a dependency. A successful cross-build still needs runtime verification on the target router.
 
 ## Build
 
@@ -47,7 +47,7 @@ Requires Rust (`rustup` / `cargo`) and a C/C++ toolchain for AWS-LC. Cross-compi
 cargo build --release
 ```
 
-### Cross-compiling for OpenWrt (static musl)
+### Cross-compiling for OpenWrt (musl)
 
 Install `cross`:
 
