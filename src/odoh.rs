@@ -677,7 +677,7 @@ mod tests {
         response[2] = 0x01;
         assert!(validate_dns_response(&query, &response).is_err());
         response = dns_response_for(&query);
-        response[13] = b'X';
+        response[13] = b'E';
         assert!(validate_dns_response(&query, &response).is_ok());
         response[13] = b'y';
         assert!(validate_dns_response(&query, &response).is_err());
