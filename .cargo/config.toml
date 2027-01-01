@@ -1,4 +1,4 @@
-# Common OpenWrt static musl cross-compilation targets.
+# OpenWrt musl cross-compilation targets.
 # Install a target with: rustup target add <target>
 # Build with: cargo build --release --target <target>
 
