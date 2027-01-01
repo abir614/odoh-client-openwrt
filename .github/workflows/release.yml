@@ -340,10 +340,12 @@ jobs:
           cp release-assets/UPDATE-MANIFEST.txt "$MANIFEST_TMP"
           cp release-assets/UPDATE-MANIFEST.txt.sig "$SIGNATURE_TMP"
 
-          # These files were generated during this job and are untracked in a
-          # fresh checkout. Remove them before syncing with the latest main.
-          rm -f update/stable.txt update/stable.txt.sig
-          git pull --rebase origin main
+          # The stable manifest files are tracked on main. The version metadata
+          # commit was pushed earlier in this job; fetch it (and any intervening
+          # main updates) and reset the ephemeral checkout before replacing the
+          # tracked manifest files. Do not delete them before pulling/rebasing.
+          git fetch origin main
+          git reset --hard origin/main
 
           mkdir -p update
           install -m 0644 "$MANIFEST_TMP" update/stable.txt
