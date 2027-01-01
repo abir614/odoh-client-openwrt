@@ -209,6 +209,20 @@ jobs:
           AR_mipsel_unknown_linux_musl: mipsel-linux-muslsf-ar
         run: cross build --locked --release --target ${{ matrix.target }} --no-default-features --features ${{ matrix.tls_features }} ${{ matrix.extra_args }}
 
+      # Keep the device-specific ABI checks in the release gate itself, not only
+      # in the separate CI workflow. This is the binary shipped to ath79 routers.
+      - name: Verify ath79 MIPS big-endian ABI and runtime dependencies
+        if: matrix.target == 'mips-unknown-linux-musl'
+        run: |
+          set -euo pipefail
+          BIN=target/mips-unknown-linux-musl/release/odoh-client
+          file "$BIN" | grep -Eq 'ELF 32-bit MSB.*MIPS'
+          readelf -h "$BIN" | grep -Eq 'Flags:.*o32.*mips32r2'
+          readelf -A "$BIN" | grep -Fq "FP ABI: Soft float"
+          readelf -l "$BIN" | grep -Fq "ld-musl-mips-sf.so.1"
+          readelf -d "$BIN" | grep -Fq "libgcc_s.so.1"
+          readelf -d "$BIN" | grep -Fq "libc.so"
+
       - name: Package release archive
         env:
           TARGET: ${{ matrix.target }}
