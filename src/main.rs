@@ -82,7 +82,17 @@ fn main() -> ExitCode {
         .enable_all()
         .build()
     {
-        Ok(rt) => rt.block_on(client.warmup()),
+        Ok(rt) => rt.block_on(async {
+            // Warmup is best-effort: never let sequential target-config discovery
+            // delay opening the local DNS listeners beyond the query budget.
+            match tokio::time::timeout(cfg.query_timeout, client.warmup()).await {
+                Ok(()) => {}
+                Err(_) => eprintln!(
+                    "[odoh-client] upstream warmup exceeded {} ms; starting listeners and retrying config discovery on demand",
+                    cfg.query_timeout.as_millis()
+                ),
+            }
+        }),
         Err(e) => eprintln!("[odoh-client] warning: warmup runtime unavailable: {e}"),
     }
 
