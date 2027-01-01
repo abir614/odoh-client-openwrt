@@ -128,7 +128,9 @@ fn update() -> Result<(), String> {
         &installed_hash,
         &release_binary_hash,
     )? {
-        println!("[odoh-client] already up to date (v{current_version}, {arch}); no restart needed");
+        println!(
+            "[odoh-client] already up to date (v{current_version}, {arch}); no restart needed"
+        );
         return Ok(());
     }
 
@@ -137,10 +139,7 @@ fn update() -> Result<(), String> {
             "[odoh-client] installed version is v{current_version}, but its binary differs; repairing from the verified release"
         );
     } else {
-        println!(
-            "[odoh-client] installing v{} ({arch})...",
-            manifest.version
-        );
+        println!("[odoh-client] installing v{} ({arch})...", manifest.version);
     }
 
     let backup = parent.join(".odoh-client.previous");
@@ -383,8 +382,10 @@ fn installed_binary_matches_release(
     installed_sha256: &str,
     release_sha256: &str,
 ) -> Result<bool, String> {
-    Ok(compare_versions(installed_version, release_version)? == std::cmp::Ordering::Equal
-        && constant_time_hex_eq(installed_sha256, release_sha256))
+    Ok(
+        compare_versions(installed_version, release_version)? == std::cmp::Ordering::Equal
+            && constant_time_hex_eq(installed_sha256, release_sha256),
+    )
 }
 
 fn fetch_url(url: &str, destination: &Path, max_bytes: u64) -> Result<(), String> {
