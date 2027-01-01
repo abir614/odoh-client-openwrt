@@ -165,9 +165,7 @@ fn update() -> Result<(), String> {
         "[odoh-client] installed v{}; restarting OpenWrt service...",
         manifest.version
     );
-    let restart = Command::new("/etc/init.d/odoh-client")
-        .arg("restart")
-        .status();
+    let restart = restart_service(Duration::from_secs(15));
     let restart_succeeded = restart
         .as_ref()
         .map(|status| status.success())
@@ -195,9 +193,7 @@ fn update() -> Result<(), String> {
             ));
         }
         sync_parent(parent);
-        let _ = Command::new("/etc/init.d/odoh-client")
-            .arg("restart")
-            .status();
+        let _ = restart_service(Duration::from_secs(15));
         Err(format!("{detail}; restored the previous binary"))
     }
 }
@@ -581,6 +577,29 @@ fn set_executable_permissions(path: &Path) -> Result<(), String> {
             .map_err(|e| format!("cannot set executable permissions: {e}"))?;
     }
     Ok(())
+}
+
+fn restart_service(timeout: Duration) -> io::Result<std::process::ExitStatus> {
+    let mut child = Command::new("/etc/init.d/odoh-client")
+        .arg("restart")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let started = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        if started.elapsed() >= timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "OpenWrt service restart exceeded its time limit",
+            ));
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
 }
 
 fn wait_for_service(executable: &Path, timeout: Duration) -> bool {
