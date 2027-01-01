@@ -22,6 +22,7 @@ const UNHEALTHY_COOLDOWN_SECS: u32 = 15;
 struct CachedConfig {
     contents: ObliviousDoHConfigContents,
     fetched_at: Instant,
+    generation: u32,
 }
 
 struct UpstreamClient {
@@ -35,6 +36,7 @@ struct UpstreamClient {
     padding: usize,
     verbose: bool,
     cached: RwLock<Option<CachedConfig>>,
+    config_generation: AtomicU32,
     refresh_failure: Mutex<Option<Instant>>,
     /// Monotonic seconds (relative to `OdohClient::started_at`) until which this upstream is skipped.
     /// Uses `AtomicU32` (not `AtomicU64`) so 32-bit MIPS (`ath79` / `ramips`) compiles cleanly.
@@ -94,7 +96,7 @@ impl OdohClient {
     /// Best-effort warmup of each configured upstream's `ObliviousDoHConfigs`.
     pub async fn warmup(&self) {
         for u in &self.upstreams {
-            match u.get_config(false).await {
+            match u.get_config(false, None).await {
                 Ok(_) => eprintln!("[odoh] ready: {}", u.label),
                 Err(e) => eprintln!(
                     "[odoh] warning: {} initial config fetch failed ({e}); will retry on demand",
@@ -236,20 +238,21 @@ impl UpstreamClient {
             padding: cfg.padding,
             verbose: cfg.verbose,
             cached: RwLock::new(None),
+            config_generation: AtomicU32::new(0),
             refresh_failure: Mutex::new(None),
             unhealthy_until_secs: AtomicU32::new(0),
         }
     }
 
     async fn resolve(&self, dns_query: &[u8]) -> io::Result<Vec<u8>> {
-        let config_contents = self.get_config(false).await?;
+        let (config_contents, generation) = self.get_config(false, None).await?;
         match self.send_odoh_query(dns_query, &config_contents).await {
             Ok(resp) => Ok(resp),
             Err(QueryError::RefreshNeeded(msg)) if self.static_config.is_none() => {
                 if self.verbose {
                     eprintln!("[odoh] {} {msg}; attempting config refresh", self.label);
                 }
-                let refreshed = self.get_config(true).await?;
+                let (refreshed, _) = self.get_config(true, Some(generation)).await?;
                 self.send_odoh_query(dns_query, &refreshed)
                     .await
                     .map_err(|e| e.into_io())
@@ -313,16 +316,20 @@ impl UpstreamClient {
         Ok(dns_response)
     }
 
-    async fn get_config(&self, force_refresh: bool) -> io::Result<ObliviousDoHConfigContents> {
+    async fn get_config(
+        &self,
+        force_refresh: bool,
+        observed_generation: Option<u32>,
+    ) -> io::Result<(ObliviousDoHConfigContents, u32)> {
         if let Some(static_cfg) = &self.static_config {
-            return Ok(static_cfg.clone());
+            return Ok((static_cfg.clone(), 0));
         }
 
         {
             let guard = self.cached.read().await;
             if let Some(entry) = guard.as_ref() {
                 if !force_refresh && entry.fetched_at.elapsed() < self.config_refresh {
-                    return Ok(entry.contents.clone());
+                    return Ok((entry.contents.clone(), entry.generation));
                 }
             }
         }
@@ -332,7 +339,12 @@ impl UpstreamClient {
         let mut guard = self.cached.write().await;
         if let Some(entry) = guard.as_ref() {
             if !force_refresh && entry.fetched_at.elapsed() < self.config_refresh {
-                return Ok(entry.contents.clone());
+                return Ok((entry.contents.clone(), entry.generation));
+            }
+            // If another request refreshed after this query used its key, reuse
+            // that generation instead of serially fetching the same key again.
+            if force_refresh && observed_generation.is_some_and(|generation| generation != entry.generation) {
+                return Ok((entry.contents.clone(), entry.generation));
             }
         }
 
@@ -343,7 +355,7 @@ impl UpstreamClient {
         {
             if let Some(entry) = guard.as_ref() {
                 if entry.fetched_at.elapsed() <= stale_config_limit(self.config_refresh) {
-                    return Ok(entry.contents.clone());
+                    return Ok((entry.contents.clone(), entry.generation));
                 }
             }
             return Err(io::Error::new(
@@ -357,14 +369,16 @@ impl UpstreamClient {
         match self.fetch_remote_config().await {
             Ok(contents) => {
                 record_refresh_result(&mut last_failure, true);
+                let generation = self.config_generation.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
                 *guard = Some(CachedConfig {
                     contents: contents.clone(),
                     fetched_at: Instant::now(),
+                    generation,
                 });
                 if self.verbose {
                     eprintln!("[odoh] {} fetched fresh ObliviousDoHConfigs", self.label);
                 }
-                Ok(contents)
+                Ok((contents, generation))
             }
             Err(e) => {
                 record_refresh_result(&mut last_failure, false);
@@ -376,7 +390,7 @@ impl UpstreamClient {
                                 self.label
                             );
                         }
-                        return Ok(entry.contents.clone());
+                        return Ok((entry.contents.clone(), entry.generation));
                     }
                 }
                 Err(e)
