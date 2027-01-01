@@ -15,6 +15,9 @@ tls-aws-lc-rs = ["rustls/aws_lc_rs", "tokio-rustls/aws_lc_rs"]
 # Async runtime (minimal features, single-threaded current_thread flavor for low RAM on routers)
 tokio = { version = "1.55", features = ["rt", "net", "time", "signal", "sync", "io-util", "macros"] }
 
+# AWS-LC also provides Ed25519 verification for signed update metadata.
+aws-lc-rs = "1.15"
+
 # TLS (Rustls with its first-party AWS-LC cryptography provider)
 rustls = { version = "0.23.49", default-features = false, features = ["std", "tls12"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["tls12"] }
