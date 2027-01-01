@@ -1,28 +1,29 @@
 [package]
 name = "odoh-client"
-version = "0.1.0"
+version = "0.1.5"
 edition = "2021"
-description = "Pure-Rust Oblivious DoH (ODoH / RFC 9230) local DNS forwarder optimized for OpenWrt"
+description = "Rust-based Oblivious DoH (ODoH / RFC 9230) local DNS forwarder optimized for OpenWrt"
 license = "MIT OR Apache-2.0"
 
 [features]
-# Pure-Rust TLS cryptography (zero C dependencies, easy OpenWrt musl cross-compilation).
-# NOTE: rustls-rustcrypto is experimental; use `tls-ring` for production if your target supports ring.
-default = ["tls-rustcrypto"]
-tls-rustcrypto = ["dep:rustls-rustcrypto"]
-tls-ring = ["rustls/ring", "tokio-rustls/ring"]
+# Rustls' first-party AWS-LC provider is the production default.
+# MIPS builds use nightly Rust and the OpenWrt cross toolchain.
+default = ["tls-aws-lc-rs"]
+tls-aws-lc-rs = ["rustls/aws_lc_rs", "tokio-rustls/aws_lc_rs"]
 
 [dependencies]
 # Async runtime (minimal features, single-threaded current_thread flavor for low RAM on routers)
 tokio = { version = "1.55", features = ["rt", "net", "time", "signal", "sync", "io-util", "macros"] }
 
-# TLS (pure Rust by default via rustls-rustcrypto, optional ring backend)
+# AWS-LC also provides Ed25519 verification for signed update metadata.
+aws-lc-rs = "1.15"
+
+# TLS (Rustls with its first-party AWS-LC cryptography provider)
 rustls = { version = "0.23.49", default-features = false, features = ["std", "tls12"] }
-rustls-rustcrypto = { version = "0.1.0-pre.0", optional = true }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["tls12"] }
 webpki-roots = "1.0"
 
-# ODoH protocol (RFC 9230) built on pure-Rust hpke 0.14 (matches RustCrypto versions in rustls-rustcrypto 0.1.0-pre.0)
+# ODoH protocol (RFC 9230)
 odoh-rs = "1.0.5"
 
 # CSPRNG (rand_core 0.10, matches hpke 0.14)

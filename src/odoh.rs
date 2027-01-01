@@ -6,7 +6,7 @@ use odoh_rs::{
     compose, decrypt_response, encrypt_query, parse, ObliviousDoHConfigContents,
     ObliviousDoHConfigs, ObliviousDoHMessage, ObliviousDoHMessagePlaintext,
 };
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
 use crate::config::{Config, Upstream};
 use crate::http::{percent_encode, HttpsClient};
@@ -14,6 +14,7 @@ use crate::tls::build_tls_connector;
 
 const ODOH_CONTENT_TYPE: &str = "application/oblivious-dns-message";
 const MIN_REFRESH_BACKOFF: Duration = Duration::from_secs(30);
+const MAX_STALE_CONFIG_AGE: Duration = Duration::from_secs(6 * 60 * 60);
 const UNHEALTHY_COOLDOWN_SECS: u32 = 15;
 
 struct CachedConfig {
@@ -32,6 +33,7 @@ struct UpstreamClient {
     padding: usize,
     verbose: bool,
     cached: RwLock<Option<CachedConfig>>,
+    refresh_attempt: Mutex<Option<Instant>>,
     /// Monotonic seconds (relative to `OdohClient::started_at`) until which this upstream is skipped.
     /// Uses `AtomicU32` (not `AtomicU64`) so 32-bit MIPS (`ath79` / `ramips`) compiles cleanly.
     unhealthy_until_secs: AtomicU32,
@@ -105,40 +107,41 @@ impl OdohClient {
         let start = self.next_idx.fetch_add(1, Ordering::Relaxed) % count;
         let now = self.now_secs();
 
-        // First pass: try healthy upstreams in round-robin order.
-        // Second pass: if all were in cooldown, still try them so we never stall permanently.
+        // If at least one upstream is healthy, skip those already in cooldown.
+        // If all are cooling down, probe them once in round-robin order. Each upstream
+        // is attempted at most once per DNS query; newly failed entries are not retried
+        // immediately in the same request.
+        let has_healthy = self
+            .upstreams
+            .iter()
+            .any(|u| u.unhealthy_until_secs.load(Ordering::Relaxed) <= now);
         let mut last_err: Option<io::Error> = None;
-        for skip_unhealthy in [true, false] {
-            for offset in 0..count {
-                let idx = (start + offset) % count;
-                let u = &self.upstreams[idx];
-                let until = u.unhealthy_until_secs.load(Ordering::Relaxed);
-                let is_unhealthy = until > now;
+        for offset in 0..count {
+            let idx = (start + offset) % count;
+            let u = &self.upstreams[idx];
+            let until = u.unhealthy_until_secs.load(Ordering::Relaxed);
+            let is_unhealthy = until > now;
 
-                if skip_unhealthy && is_unhealthy {
-                    continue;
-                }
-                if !skip_unhealthy && !is_unhealthy {
-                    continue; // already tried in the first pass
-                }
+            if has_healthy && is_unhealthy {
+                continue;
+            }
 
-                match u.resolve(dns_query).await {
-                    Ok(resp) => {
-                        if until != 0 {
-                            u.unhealthy_until_secs.store(0, Ordering::Relaxed);
-                        }
-                        return Ok(resp);
+            match u.resolve(dns_query).await {
+                Ok(resp) => {
+                    if until != 0 {
+                        u.unhealthy_until_secs.store(0, Ordering::Relaxed);
                     }
-                    Err(e) => {
-                        u.unhealthy_until_secs.store(
-                            now.saturating_add(UNHEALTHY_COOLDOWN_SECS),
-                            Ordering::Relaxed,
-                        );
-                        if self.verbose {
-                            eprintln!("[odoh] upstream {} failed ({e}), failing over", u.label);
-                        }
-                        last_err = Some(e);
+                    return Ok(resp);
+                }
+                Err(e) => {
+                    u.unhealthy_until_secs.store(
+                        now.saturating_add(UNHEALTHY_COOLDOWN_SECS),
+                        Ordering::Relaxed,
+                    );
+                    if self.verbose {
+                        eprintln!("[odoh] upstream {} failed ({e}), failing over", u.label);
                     }
+                    last_err = Some(e);
                 }
             }
         }
@@ -197,6 +200,7 @@ impl UpstreamClient {
             padding: cfg.padding,
             verbose: cfg.verbose,
             cached: RwLock::new(None),
+            refresh_attempt: Mutex::new(None),
             unhealthy_until_secs: AtomicU32::new(0),
         }
     }
@@ -258,11 +262,19 @@ impl UpstreamClient {
         let mut slice = resp.body.as_slice();
         let resp_enc: ObliviousDoHMessage = parse(&mut slice)
             .map_err(|e| QueryError::Fatal(format!("ODoH parse response failed: {e}")))?;
+        if !slice.is_empty() {
+            return Err(QueryError::Fatal(
+                "ODoH response contains trailing bytes".to_string(),
+            ));
+        }
 
         let resp_dec = decrypt_response(&query_plaintext, &resp_enc, cli_secret)
             .map_err(|e| QueryError::RefreshNeeded(format!("ODoH decrypt_response failed: {e}")))?;
 
-        Ok(resp_dec.into_msg().to_vec())
+        let dns_response = resp_dec.into_msg().to_vec();
+        validate_dns_response(dns_query, &dns_response)
+            .map_err(|e| QueryError::Fatal(format!("invalid decrypted DNS response: {e}")))?;
+        Ok(dns_response)
     }
 
     async fn get_config(&self, force_refresh: bool) -> io::Result<ObliviousDoHConfigContents> {
@@ -273,23 +285,39 @@ impl UpstreamClient {
         {
             let guard = self.cached.read().await;
             if let Some(entry) = guard.as_ref() {
-                let age = entry.fetched_at.elapsed();
-                if (!force_refresh && age < self.config_refresh)
-                    || (force_refresh && age < MIN_REFRESH_BACKOFF)
-                {
+                if !force_refresh && entry.fetched_at.elapsed() < self.config_refresh {
                     return Ok(entry.contents.clone());
                 }
             }
         }
 
+        // Serialize refreshes. The retry timer tracks failed/forced refresh attempts,
+        // not the age of the last successful key; this avoids hammering the target
+        // when it is unavailable while still allowing an immediate first forced refresh.
         let mut guard = self.cached.write().await;
         if let Some(entry) = guard.as_ref() {
-            let age = entry.fetched_at.elapsed();
-            if (!force_refresh && age < self.config_refresh)
-                || (force_refresh && age < MIN_REFRESH_BACKOFF)
-            {
+            if !force_refresh && entry.fetched_at.elapsed() < self.config_refresh {
                 return Ok(entry.contents.clone());
             }
+        }
+
+        {
+            let mut last_attempt = self.refresh_attempt.lock().await;
+            if last_attempt
+                .as_ref()
+                .is_some_and(|at| at.elapsed() < MIN_REFRESH_BACKOFF)
+            {
+                if let Some(entry) = guard.as_ref() {
+                    if entry.fetched_at.elapsed() <= stale_config_limit(self.config_refresh) {
+                        return Ok(entry.contents.clone());
+                    }
+                }
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "ODoH config refresh is in backoff and no usable cached config is available",
+                ));
+            }
+            *last_attempt = Some(Instant::now());
         }
 
         match self.fetch_remote_config().await {
@@ -305,14 +333,17 @@ impl UpstreamClient {
             }
             Err(e) => {
                 if let Some(entry) = guard.as_ref() {
-                    eprintln!(
-                        "[odoh] {} config refresh failed ({e}), keeping previous config",
-                        self.label
-                    );
-                    Ok(entry.contents.clone())
-                } else {
-                    Err(e)
+                    if entry.fetched_at.elapsed() <= stale_config_limit(self.config_refresh) {
+                        if self.verbose {
+                            eprintln!(
+                                "[odoh] {} config refresh failed ({e}), retaining last known config",
+                                self.label
+                            );
+                        }
+                        return Ok(entry.contents.clone());
+                    }
                 }
+                Err(e)
             }
         }
     }
@@ -340,6 +371,34 @@ impl UpstreamClient {
     }
 }
 
+fn validate_dns_response(query: &[u8], response: &[u8]) -> io::Result<()> {
+    if query.len() < 12 || !(12..=u16::MAX as usize).contains(&response.len()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "DNS message length is invalid",
+        ));
+    }
+    if response[..2] != query[..2] {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "DNS transaction ID does not match the query",
+        ));
+    }
+    let query_flags = u16::from_be_bytes([query[2], query[3]]);
+    let response_flags = u16::from_be_bytes([response[2], response[3]]);
+    if response_flags & 0x8000 == 0 || (response_flags & 0x7800) != (query_flags & 0x7800) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "DNS response QR/opcode flags are invalid",
+        ));
+    }
+    Ok(())
+}
+
+fn stale_config_limit(config_refresh: Duration) -> Duration {
+    config_refresh.saturating_mul(2).min(MAX_STALE_CONFIG_AGE)
+}
+
 fn block_pad_len(dns_len: usize, block: usize) -> usize {
     if block == 0 {
         return 0;
@@ -362,6 +421,12 @@ fn parse_odoh_config(bytes: &[u8]) -> io::Result<ObliviousDoHConfigContents> {
             format!("invalid ObliviousDoHConfigs: {e}"),
         )
     })?;
+    if !slice.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "ObliviousDoHConfigs contains trailing bytes",
+        ));
+    }
 
     configs.into_iter().next().map(Into::into).ok_or_else(|| {
         io::Error::new(
@@ -381,5 +446,54 @@ impl QueryError {
         match self {
             QueryError::RefreshNeeded(msg) | QueryError::Fatal(msg) => io::Error::other(msg),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn padding_aligns_complete_odoh_plaintext_to_block_size() {
+        for dns_len in [0usize, 1, 12, 31, 124, 125, 512, 4096, 65535] {
+            let padding = block_pad_len(dns_len, 128);
+            assert_eq!((dns_len + 4 + padding) % 128, 0);
+            assert!(padding < 128);
+        }
+    }
+
+    #[test]
+    fn zero_padding_disables_alignment() {
+        assert_eq!(block_pad_len(12, 0), 0);
+    }
+
+    #[test]
+    fn already_aligned_plaintext_needs_no_padding() {
+        assert_eq!(block_pad_len(124, 128), 0);
+    }
+
+    #[test]
+    fn stale_config_fallback_is_bounded() {
+        assert_eq!(
+            stale_config_limit(Duration::from_secs(3600)),
+            Duration::from_secs(7200)
+        );
+        assert_eq!(
+            stale_config_limit(Duration::from_secs(7 * 24 * 60 * 60)),
+            MAX_STALE_CONFIG_AGE
+        );
+    }
+
+    #[test]
+    fn validates_decrypted_dns_response_identity_and_flags() {
+        let query = [0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
+        let mut response = [0x12, 0x34, 0x81, 0x80, 0, 1, 0, 0, 0, 0, 0, 0];
+        assert!(validate_dns_response(&query, &response).is_ok());
+
+        response[1] = 0x35;
+        assert!(validate_dns_response(&query, &response).is_err());
+        response[1] = 0x34;
+        response[2] = 0x01;
+        assert!(validate_dns_response(&query, &response).is_err());
     }
 }

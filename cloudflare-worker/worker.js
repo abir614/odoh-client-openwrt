@@ -1,3 +1,9 @@
+// DEPRECATED LEGACY SAMPLE — DO NOT DEPLOY FOR NEW PRODUCTION USE.
+// This Worker retains the old "amardns" KV key-storage design. It is not the
+// encrypted ODOH_KEYS/schema-2 Worker maintained in abir614/ODoH-KEY-GEN.
+// Keep this file only for historical compatibility; use that repository's
+// worker/worker.js for current production deployments.
+
 const RAW = "https://raw.githubusercontent.com/abir614/-";
 const DATA = RAW + "/filter";
 const UPSTREAMS = RAW + "/0/dns-upstream.json";

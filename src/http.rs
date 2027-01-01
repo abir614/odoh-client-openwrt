@@ -2,7 +2,7 @@ use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Mutex, RwLock};
 use tokio::time::timeout;
@@ -14,7 +14,7 @@ use crate::tls::server_name;
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 128 * 1024;
-const MAX_IDLE_CONNS: usize = 4;
+const MAX_IDLE_CONNS: usize = 2;
 const DNS_CACHE_TTL: Duration = Duration::from_secs(300);
 
 pub struct HttpResponse {
@@ -87,12 +87,15 @@ impl HttpsClient {
         content_type: Option<&str>,
         body: Option<&[u8]>,
     ) -> Vec<u8> {
-        let host_header = if self.port == 443 {
-            self.host.clone()
-        } else if self.host.contains(':') {
-            format!("[{}]:{}", self.host, self.port)
+        let authority = if self.host.contains(':') {
+            format!("[{}]", self.host)
         } else {
-            format!("{}:{}", self.host, self.port)
+            self.host.clone()
+        };
+        let host_header = if self.port == 443 {
+            authority
+        } else {
+            format!("{authority}:{}", self.port)
         };
 
         let conn_hdr = if self.max_idle == 0 {
@@ -217,14 +220,8 @@ async fn exchange(
     let mut buf = Vec::with_capacity(2048);
     let mut tmp = [0u8; 2048];
     let header_end = loop {
-        if let Some(idx) = find_header_end(&buf) {
+        if let Some(idx) = find_bounded_header_end(&buf)? {
             break idx;
-        }
-        if buf.len() >= MAX_HEADER_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "HTTP response headers too large",
-            ));
         }
         let n = stream.read(&mut tmp).await?;
         if n == 0 {
@@ -247,38 +244,67 @@ async fn exchange(
 
     let mut content_length: Option<usize> = None;
     let mut chunked = false;
+    let mut invalid_framing = false;
     let mut conn_close = is_http10;
     let mut conn_keep_alive = false;
 
     for line in lines {
-        if let Some((name, val)) = line.split_once(':') {
-            let name = name.trim();
-            let val = val.trim();
-            if name.eq_ignore_ascii_case("content-length") {
-                if let Ok(len) = val.parse::<usize>() {
+        let (name, val) = line.split_once(':').ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "malformed HTTP header field")
+        })?;
+        let name = name.trim();
+        let val = val.trim();
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+            || val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid HTTP header field",
+            ));
+        }
+
+        if name.eq_ignore_ascii_case("content-length") {
+            match val.parse::<usize>() {
+                Ok(len) if content_length.is_none() || content_length == Some(len) => {
                     content_length = Some(len);
                 }
-            } else if name.eq_ignore_ascii_case("transfer-encoding") {
-                if val.to_ascii_lowercase().contains("chunked") {
-                    chunked = true;
-                }
-            } else if name.eq_ignore_ascii_case("connection") {
-                let lower = val.to_ascii_lowercase();
-                if lower.contains("close") {
+                _ => invalid_framing = true,
+            }
+        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            if val.eq_ignore_ascii_case("chunked") && !chunked {
+                chunked = true;
+            } else {
+                invalid_framing = true;
+            }
+        } else if name.eq_ignore_ascii_case("connection") {
+            for token in val.split(',').map(str::trim) {
+                if token.eq_ignore_ascii_case("close") {
                     conn_close = true;
                 }
-                if lower.contains("keep-alive") {
+                if token.eq_ignore_ascii_case("keep-alive") {
                     conn_keep_alive = true;
                 }
             }
         }
     }
 
+    if invalid_framing || (chunked && content_length.is_some()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "ambiguous or invalid HTTP message framing",
+        ));
+    }
+
     let mut body_buf = buf.split_off(header_end + 4);
     let mut keep_alive = !conn_close && (conn_keep_alive || !is_http10);
 
     let body = if chunked {
-        read_chunked_body(stream, &mut body_buf).await?
+        let (body, reusable) = read_chunked_body(stream, &mut body_buf).await?;
+        keep_alive &= reusable;
+        body
     } else if let Some(len) = content_length {
         if len > MAX_BODY_BYTES {
             return Err(io::Error::new(
@@ -295,6 +321,10 @@ async fn exchange(
                 ));
             }
             body_buf.extend_from_slice(&tmp[..n]);
+        }
+        if body_buf.len() > len {
+            // Extra bytes cannot belong to this response and must not enter the pool.
+            keep_alive = false;
         }
         body_buf.truncate(len);
         body_buf
@@ -320,78 +350,157 @@ async fn exchange(
     Ok((HttpResponse { status, body }, keep_alive))
 }
 
-async fn read_chunked_body(
-    stream: &mut TlsStream<TcpStream>,
+async fn read_chunked_body<R: AsyncRead + Unpin>(
+    stream: &mut R,
     pending: &mut Vec<u8>,
-) -> io::Result<Vec<u8>> {
+) -> io::Result<(Vec<u8>, bool)> {
     let mut out = Vec::new();
-    let mut tmp = [0u8; 2048];
 
     loop {
-        // Read until we have the chunk size line ending in CRLF.
-        let line_end = loop {
-            if let Some(pos) = find_crlf(pending) {
-                break pos;
-            }
-            if pending.len() >= MAX_HEADER_BYTES {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "chunk size line too large",
-                ));
-            }
-            let n = stream.read(&mut tmp).await?;
-            if n == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "truncated chunked encoding header",
-                ));
-            }
-            pending.extend_from_slice(&tmp[..n]);
-        };
-
-        let size_line = std::str::from_utf8(&pending[..line_end])
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid chunk size"))?;
-        let size_hex = size_line.split(';').next().unwrap_or("").trim();
-        let chunk_size = usize::from_str_radix(size_hex, 16)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid chunk size hex"))?;
-        pending.drain(..line_end + 2);
+        let size_line = read_crlf_line(stream, pending, MAX_HEADER_BYTES).await?;
+        let chunk_size = parse_chunk_size(&size_line)?;
 
         if chunk_size == 0 {
-            // Drain trailing CRLF (or optional empty trailer line).
-            while find_crlf(pending).is_none() {
-                let n = stream.read(&mut tmp).await?;
-                if n == 0 {
-                    break;
+            let mut trailer_bytes = 0usize;
+            loop {
+                let remaining = MAX_HEADER_BYTES.saturating_sub(trailer_bytes);
+                let trailer = read_crlf_line(stream, pending, remaining).await?;
+                trailer_bytes = trailer_bytes.saturating_add(trailer.len() + 2);
+                if trailer_bytes > MAX_HEADER_BYTES {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "HTTP trailers too large",
+                    ));
                 }
-                pending.extend_from_slice(&tmp[..n]);
+                if trailer.is_empty() {
+                    // This client never pipelines requests. Extra bytes make the
+                    // connection non-reusable, so they are discarded on drop.
+                    return Ok((out, pending.is_empty()));
+                }
+                if !valid_trailer_line(&trailer) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "malformed HTTP trailer field",
+                    ));
+                }
             }
-            break;
         }
 
-        if out.len().saturating_add(chunk_size) > MAX_BODY_BYTES {
+        if out
+            .len()
+            .checked_add(chunk_size)
+            .filter(|n| *n <= MAX_BODY_BYTES)
+            .is_none()
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "chunked HTTP response exceeds maximum size",
+                "chunked HTTP response exceeds maximum body size",
             ));
         }
+        let required = chunk_size
+            .checked_add(2)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "chunk size overflow"))?;
+        read_pending_bytes(stream, pending, required).await?;
+        if &pending[chunk_size..required] != b"\r\n" {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "missing CRLF after chunk payload",
+            ));
+        }
+        out.extend_from_slice(&pending[..chunk_size]);
+        pending.drain(..required);
+    }
+}
 
-        let need = chunk_size + 2; // payload + trailing CRLF
-        while pending.len() < need {
-            let n = stream.read(&mut tmp).await?;
-            if n == 0 {
+async fn read_crlf_line<R: AsyncRead + Unpin>(
+    stream: &mut R,
+    pending: &mut Vec<u8>,
+    max_len: usize,
+) -> io::Result<Vec<u8>> {
+    let mut tmp = [0u8; 2048];
+    loop {
+        if let Some(pos) = find_crlf(pending) {
+            if pos > max_len {
                 return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "truncated chunk payload",
+                    io::ErrorKind::InvalidData,
+                    "HTTP line exceeds maximum size",
                 ));
             }
-            pending.extend_from_slice(&tmp[..n]);
+            let line = pending[..pos].to_vec();
+            pending.drain(..pos + 2);
+            return Ok(line);
         }
-
-        out.extend_from_slice(&pending[..chunk_size]);
-        pending.drain(..need);
+        if pending.len() > max_len {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "HTTP line exceeds maximum size",
+            ));
+        }
+        let n = stream.read(&mut tmp).await?;
+        if n == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "truncated chunked HTTP response",
+            ));
+        }
+        pending.extend_from_slice(&tmp[..n]);
     }
+}
 
-    Ok(out)
+async fn read_pending_bytes<R: AsyncRead + Unpin>(
+    stream: &mut R,
+    pending: &mut Vec<u8>,
+    required: usize,
+) -> io::Result<()> {
+    let mut tmp = [0u8; 2048];
+    while pending.len() < required {
+        let n = stream.read(&mut tmp).await?;
+        if n == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "truncated chunk payload",
+            ));
+        }
+        pending.extend_from_slice(&tmp[..n]);
+    }
+    Ok(())
+}
+
+fn parse_chunk_size(line: &[u8]) -> io::Result<usize> {
+    let line = std::str::from_utf8(line)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid chunk size line"))?;
+    let size_text = line.split(';').next().unwrap_or("").trim();
+    if size_text.is_empty() || !size_text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid chunk size",
+        ));
+    }
+    usize::from_str_radix(size_text, 16)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid chunk size"))
+}
+
+fn valid_trailer_line(line: &[u8]) -> bool {
+    line.is_ascii() && line.contains(&b':') && !line.starts_with(b":")
+}
+
+fn find_bounded_header_end(buf: &[u8]) -> io::Result<Option<usize>> {
+    if let Some(end) = find_header_end(buf) {
+        if end > MAX_HEADER_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "HTTP response headers too large",
+            ));
+        }
+        return Ok(Some(end));
+    }
+    if buf.len() > MAX_HEADER_BYTES + 3 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "HTTP response headers too large",
+        ));
+    }
+    Ok(None)
 }
 
 fn find_header_end(buf: &[u8]) -> Option<usize> {
@@ -410,18 +519,25 @@ fn parse_status_code(status_line: &str) -> io::Result<u16> {
             "missing HTTP version in status line",
         )
     })?;
-    if !version.starts_with("HTTP/") {
+    if version != "HTTP/1.0" && version != "HTTP/1.1" {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "invalid HTTP version in status line",
+            "unsupported HTTP version in status line",
         ));
     }
     let code_str = parts
         .next()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing HTTP status code"))?;
-    code_str
+    let code = code_str
         .parse::<u16>()
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid HTTP status code"))
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid HTTP status code"))?;
+    if !(100..=599).contains(&code) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "HTTP status code outside valid range",
+        ));
+    }
+    Ok(code)
 }
 
 /// Percent-encodes a URL query parameter value (RFC 3986 unreserved characters kept raw).
@@ -447,5 +563,128 @@ fn hex_upper(n: u8) -> char {
         0..=9 => (b'0' + n) as char,
         10..=15 => (b'A' + (n - 10)) as char,
         _ => unreachable!(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_chunk_size_with_extension() {
+        assert_eq!(parse_chunk_size(b"1a;ext=value").unwrap(), 26);
+    }
+
+    #[test]
+    fn rejects_invalid_chunk_sizes() {
+        assert!(parse_chunk_size(b"").is_err());
+        assert!(parse_chunk_size(b"xyz").is_err());
+        assert!(parse_chunk_size(b"-1").is_err());
+    }
+
+    #[test]
+    fn validates_trailer_fields() {
+        assert!(valid_trailer_line(b"X-Test: value"));
+        assert!(!valid_trailer_line(b""));
+        assert!(!valid_trailer_line(b"malformed"));
+        assert!(!valid_trailer_line(b": invalid"));
+    }
+
+    #[test]
+    fn bounded_header_search_rejects_headers_over_limit_even_when_terminator_arrives_in_same_read()
+    {
+        let mut oversized = vec![b'a'; MAX_HEADER_BYTES + 1];
+        oversized.extend_from_slice(b"\r\n\r\n");
+        assert!(find_bounded_header_end(&oversized).is_err());
+        assert!(find_bounded_header_end(&vec![b'a'; MAX_HEADER_BYTES + 4]).is_err());
+
+        let mut split_delimiter = vec![b'a'; MAX_HEADER_BYTES];
+        split_delimiter.extend_from_slice(b"\r\n\r");
+        assert_eq!(find_bounded_header_end(&split_delimiter).unwrap(), None);
+        split_delimiter.push(b'\n');
+        assert_eq!(
+            find_bounded_header_end(&split_delimiter).unwrap(),
+            Some(MAX_HEADER_BYTES)
+        );
+
+        assert_eq!(
+            find_bounded_header_end(b"HTTP/1.1 200 OK\r\n\r\n").unwrap(),
+            Some(15)
+        );
+    }
+
+    #[test]
+    fn crlf_search_handles_split_delimiters() {
+        assert_eq!(find_crlf(b"line\r\nrest"), Some(4));
+        assert_eq!(find_crlf(b"line\r"), None);
+    }
+
+    #[tokio::test]
+    async fn chunked_parser_consumes_split_trailers() {
+        let (mut writer, mut reader) = tokio::io::duplex(64);
+        let writer_task = tokio::spawn(async move {
+            writer.write_all(b"4\r").await.unwrap();
+            tokio::task::yield_now().await;
+            writer.write_all(b"\nWiki\r\n0\r\nX-Test:").await.unwrap();
+            tokio::task::yield_now().await;
+            writer.write_all(b" value\r\n\r\n").await.unwrap();
+        });
+
+        let (body, reusable) = read_chunked_body(&mut reader, &mut Vec::new())
+            .await
+            .unwrap();
+        writer_task.await.unwrap();
+        assert_eq!(body, b"Wiki");
+        assert!(reusable);
+    }
+
+    #[tokio::test]
+    async fn chunked_parser_marks_extra_bytes_non_reusable() {
+        let (mut writer, mut reader) = tokio::io::duplex(64);
+        writer.write_all(b"0\r\n\r\nextra").await.unwrap();
+        let (body, reusable) = read_chunked_body(&mut reader, &mut Vec::new())
+            .await
+            .unwrap();
+        assert!(body.is_empty());
+        assert!(!reusable);
+    }
+
+    #[tokio::test]
+    async fn chunked_parser_rejects_oversized_chunks_before_reading_payload() {
+        let (mut writer, mut reader) = tokio::io::duplex(64);
+        let size_line = format!("{:x}\r\n", MAX_BODY_BYTES + 1);
+        writer.write_all(size_line.as_bytes()).await.unwrap();
+        let err = read_chunked_body(&mut reader, &mut Vec::new())
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[tokio::test]
+    async fn chunked_parser_rejects_malformed_trailers() {
+        let (mut writer, mut reader) = tokio::io::duplex(64);
+        writer.write_all(b"0\r\nmalformed\r\n\r\n").await.unwrap();
+        let err = read_chunked_body(&mut reader, &mut Vec::new())
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[tokio::test]
+    async fn chunked_parser_rejects_bad_payload_delimiter() {
+        let (mut writer, mut reader) = tokio::io::duplex(64);
+        writer.write_all(b"1\r\nx!!0\r\n\r\n").await.unwrap();
+        let err = read_chunked_body(&mut reader, &mut Vec::new())
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn rejects_unsupported_http_versions_and_status_codes() {
+        assert!(parse_status_code("HTTP/2 200").is_err());
+        assert!(parse_status_code("HTTP/1.1 99").is_err());
+        assert!(parse_status_code("HTTP/1.1 600").is_err());
+        assert_eq!(parse_status_code("HTTP/1.1 200 OK").unwrap(), 200);
     }
 }

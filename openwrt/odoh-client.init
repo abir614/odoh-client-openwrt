@@ -48,9 +48,11 @@ start_service() {
 	config_get_bool verbose main verbose 0
 
 	procd_open_instance odoh-client
+	# The client needs no privileged ports or filesystem writes; run unprivileged.
+	procd_set_param user nobody nogroup
 	procd_set_param command "$PROG"
 
-	# Repeatable `list listen '127.0.0.1:5650'` (also supports single `option listen`)
+	# Repeatable `list listen '127.0.0.1:5300'` (also supports single `option listen`)
 	config_list_foreach main listen add_listen
 	# Repeatable `list upstream '<proxy_url>,<target_host[:port][/path]>'` entries
 	config_list_foreach main upstream add_upstream

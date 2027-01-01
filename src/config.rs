@@ -27,10 +27,10 @@ pub struct Upstream {
     pub target_ip: Option<IpAddr>,
 }
 
-/// Default independent ODoH relay + target pairs (load-balanced round-robin).
+/// Default independently operated ODoH relays, both targeting Cloudflare ODoH (round-robin).
 pub const DEFAULT_UPSTREAMS: &[(&str, &str)] = &[
     (
-        "https://odoh-relay.edgecompute.app/dns-query",
+        "https://odoh-relay.edgecompute.app/",
         "odoh.cloudflare-dns.com",
     ),
     (
@@ -41,6 +41,17 @@ pub const DEFAULT_UPSTREAMS: &[(&str, &str)] = &[
 
 /// Default local listen address (one dedicated thread per address; add more with `--listen`).
 pub const DEFAULT_LISTEN: &[&str] = &["127.0.0.1:5650"];
+
+const MAX_LISTENERS: usize = 4;
+const MAX_UPSTREAMS: usize = 8;
+// Keep worst-case per-query buffers and TLS state within small-router memory budgets.
+const MAX_CONCURRENCY: usize = 32;
+const MAX_PADDING: usize = 4096;
+const MAX_BOOTSTRAP_SERVERS: usize = 8;
+const MAX_STATIC_CONFIG_BYTES: usize = 128 * 1024;
+const MAX_CONFIG_REFRESH_SECS: u64 = 7 * 24 * 60 * 60;
+const MAX_TIMEOUT_MS: u64 = 60_000;
+const MAX_REQUEST_PATH_BYTES: usize = 2048;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -74,7 +85,7 @@ impl Default for Config {
             config_refresh: Duration::from_secs(3600),
             timeout: Duration::from_secs(5),
             padding: 128,
-            max_concurrency: 64,
+            max_concurrency: 16,
             verbose: false,
         }
     }
@@ -182,6 +193,11 @@ impl Config {
                 }
                 "--odoh-config-hex" => {
                     let v = need_val()?;
+                    if v.len() > MAX_STATIC_CONFIG_BYTES.saturating_mul(2) {
+                        return Err(
+                            "--odoh-config-hex exceeds the maximum encoded size".to_string()
+                        );
+                    }
                     cfg.odoh_config_hex = Some(
                         decode_hex(&v).map_err(|e| format!("invalid --odoh-config-hex: {e}"))?,
                     );
@@ -222,6 +238,11 @@ impl Config {
                     let secs: u64 = v
                         .parse()
                         .map_err(|e| format!("invalid --config-refresh '{v}': {e}"))?;
+                    if secs > MAX_CONFIG_REFRESH_SECS {
+                        return Err(format!(
+                            "--config-refresh must not exceed {MAX_CONFIG_REFRESH_SECS} seconds"
+                        ));
+                    }
                     cfg.config_refresh = Duration::from_secs(secs.max(30));
                 }
                 "--timeout" => {
@@ -229,20 +250,32 @@ impl Config {
                     let ms: u64 = v
                         .parse()
                         .map_err(|e| format!("invalid --timeout '{v}': {e}"))?;
+                    if ms > MAX_TIMEOUT_MS {
+                        return Err(format!("--timeout must not exceed {MAX_TIMEOUT_MS} ms"));
+                    }
                     cfg.timeout = Duration::from_millis(ms.max(250));
                 }
                 "--padding" => {
                     let v = need_val()?;
-                    cfg.padding = v
+                    let padding: usize = v
                         .parse()
                         .map_err(|e| format!("invalid --padding '{v}': {e}"))?;
+                    if padding > MAX_PADDING {
+                        return Err(format!("--padding must be between 0 and {MAX_PADDING}"));
+                    }
+                    cfg.padding = padding;
                 }
                 "--max-concurrency" => {
                     let v = need_val()?;
                     let n: usize = v
                         .parse()
                         .map_err(|e| format!("invalid --max-concurrency '{v}': {e}"))?;
-                    cfg.max_concurrency = n.max(1);
+                    if !(1..=MAX_CONCURRENCY).contains(&n) {
+                        return Err(format!(
+                            "--max-concurrency must be between 1 and {MAX_CONCURRENCY}"
+                        ));
+                    }
+                    cfg.max_concurrency = n;
                 }
                 _ => {
                     return Err(format!("unknown argument '{arg}' (try --help)"));
@@ -269,7 +302,10 @@ impl Config {
         // Default to 1 local listener thread (127.0.0.1:5650).
         if cfg.listen.is_empty() {
             for addr in DEFAULT_LISTEN {
-                cfg.listen.push(addr.parse().unwrap());
+                let socket_addr = addr
+                    .parse::<SocketAddr>()
+                    .map_err(|e| format!("invalid built-in listener address '{addr}': {e}"))?;
+                cfg.listen.push(socket_addr);
             }
         }
 
@@ -288,6 +324,52 @@ impl Config {
                     target_ip: None,
                 });
             }
+        }
+
+        if !valid_request_path(&target_config_path)
+            || cfg.upstreams.iter().any(|u| {
+                !valid_request_path(&u.proxy.path)
+                    || !valid_request_path(&u.target_path)
+                    || !valid_request_path(&u.target_config_path)
+            })
+        {
+            return Err("configured HTTP endpoint paths must be absolute visible-ASCII paths without query strings or fragments".to_string());
+        }
+
+        if cfg.bootstrap.len() > MAX_BOOTSTRAP_SERVERS {
+            return Err(format!(
+                "at most {MAX_BOOTSTRAP_SERVERS} bootstrap DNS servers may be configured"
+            ));
+        }
+
+        if cfg.listen.len() > MAX_LISTENERS {
+            return Err(format!(
+                "at most {MAX_LISTENERS} listeners may be configured"
+            ));
+        }
+        // This daemon is designed to sit behind local dnsmasq. Binding to a
+        // LAN/public interface would expose an unauthenticated recursive proxy.
+        if cfg.listen.iter().any(|addr| !listener_is_loopback(addr)) {
+            return Err(
+                "DNS listeners must bind to loopback addresses only; use dnsmasq for LAN clients"
+                    .to_string(),
+            );
+        }
+        if cfg.upstreams.len() > MAX_UPSTREAMS {
+            return Err(format!(
+                "at most {MAX_UPSTREAMS} upstreams may be configured"
+            ));
+        }
+
+        if cfg.upstreams.len() != 1
+            && (single_proxy_ip.is_some()
+                || single_target_ip.is_some()
+                || cfg.odoh_config_hex.is_some())
+        {
+            return Err(
+                "--proxy-ip, --target-ip, and --odoh-config-hex require exactly one upstream"
+                    .to_string(),
+            );
         }
 
         // If static IP overrides were provided with a single upstream, apply them.
@@ -329,6 +411,18 @@ fn parse_upstream(raw: &str, target_config_path: &str) -> Result<Upstream, Strin
     })
 }
 
+fn listener_is_loopback(addr: &SocketAddr) -> bool {
+    addr.ip().is_loopback()
+}
+
+fn valid_request_path(path: &str) -> bool {
+    path.len() <= MAX_REQUEST_PATH_BYTES
+        && path.starts_with('/')
+        && path
+            .bytes()
+            .all(|b| (0x21..=0x7e).contains(&b) && b != b'?' && b != b'#')
+}
+
 fn ensure_leading_slash(s: &str) -> String {
     if s.starts_with('/') {
         s.to_string()
@@ -339,6 +433,15 @@ fn ensure_leading_slash(s: &str) -> String {
 
 /// Parses `https://host[:port][/path]` or bare `host[:port][/path]`.
 pub fn parse_https_url(raw: &str) -> Result<Endpoint, String> {
+    let raw = raw.trim();
+    if raw.is_empty()
+        || raw
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
+        return Err("URL must not be empty or contain whitespace/control characters".to_string());
+    }
+
     let without_scheme = if let Some(rest) = raw.strip_prefix("https://") {
         rest
     } else if raw.contains("://") {
@@ -349,23 +452,38 @@ pub fn parse_https_url(raw: &str) -> Result<Endpoint, String> {
 
     let (authority, path) = match without_scheme.find('/') {
         Some(idx) => {
-            let (a, p) = without_scheme.split_at(idx);
-            let p = p.split('?').next().unwrap_or(p);
-            (a, if p.is_empty() { "/" } else { p })
+            let (authority, path) = without_scheme.split_at(idx);
+            (authority, path)
         }
         None => (without_scheme, "/dns-query"),
     };
 
-    if authority.is_empty() {
-        return Err("empty host".to_string());
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.contains('?')
+        || authority.contains('#')
+    {
+        return Err("invalid URL authority".to_string());
+    }
+    if path.contains('?') || path.contains('#') {
+        return Err(
+            "URL query strings and fragments are not supported in endpoint paths".to_string(),
+        );
+    }
+    if path.len() > MAX_REQUEST_PATH_BYTES
+        || !path.starts_with('/')
+        || !path.bytes().all(|b| (0x21..=0x7e).contains(&b))
+    {
+        return Err("endpoint path must be an absolute visible-ASCII path".to_string());
     }
 
     let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
-        // IPv6 literal: [::1]:443 or [::1]
         let end = rest
             .find(']')
             .ok_or_else(|| "unclosed '[' in IPv6 host".to_string())?;
         let ipv6 = &rest[..end];
+        ipv6.parse::<std::net::Ipv6Addr>()
+            .map_err(|_| "invalid IPv6 address literal".to_string())?;
         let after = &rest[end + 1..];
         let port = if let Some(p) = after.strip_prefix(':') {
             p.parse::<u16>()
@@ -377,6 +495,9 @@ pub fn parse_https_url(raw: &str) -> Result<Endpoint, String> {
         };
         (ipv6.to_string(), port)
     } else if let Some((h, p)) = authority.rsplit_once(':') {
+        if h.contains(':') {
+            return Err("IPv6 literals must be enclosed in brackets".to_string());
+        }
         let port = p
             .parse::<u16>()
             .map_err(|e| format!("invalid port '{p}': {e}"))?;
@@ -385,8 +506,27 @@ pub fn parse_https_url(raw: &str) -> Result<Endpoint, String> {
         (authority.to_string(), 443)
     };
 
-    if host.is_empty() {
-        return Err("empty host".to_string());
+    if port == 0 {
+        return Err("port must be between 1 and 65535".to_string());
+    }
+    if host.is_empty() || host.len() > 253 {
+        return Err("invalid hostname length".to_string());
+    }
+    if host.parse::<IpAddr>().is_err() {
+        let dns_host = host.strip_suffix('.').unwrap_or(&host);
+        if dns_host.is_empty()
+            || dns_host.split('.').any(|label| {
+                label.is_empty()
+                    || label.len() > 63
+                    || label.starts_with('-')
+                    || label.ends_with('-')
+                    || !label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+        {
+            return Err(format!("invalid DNS hostname '{host}'"));
+        }
     }
 
     Ok(Endpoint {
@@ -429,12 +569,16 @@ odoh-client {version} — Pure-Rust Oblivious DoH (RFC 9230) DNS forwarder for O
 
 USAGE:
     odoh-client [OPTIONS]
+    odoh-client update             Check, verify, and install the approved build
+
+COMMANDS:
+    update                         Install the approved v0.1.5 maintenance build (or later major)
 
 UPSTREAMS (round-robin load balancing with automatic failover):
     -u, --upstream <PROXY,TARGET>  Repeatable relay+target pair, e.g.:
                                    https://relay.example.com/dns-query,odoh.cloudflare-dns.com
                                    If omitted (and --proxy not set), defaults to 2 built-in pairs:
-                                     1) https://odoh-relay.edgecompute.app/dns-query,odoh.cloudflare-dns.com
+                                     1) https://odoh-relay.edgecompute.app/,odoh.cloudflare-dns.com
                                      2) https://odoh-relay.numa.rs/relay,odoh.cloudflare-dns.com
     -p, --proxy <URL>              Legacy single-upstream proxy HTTPS URL
     -t, --target-host <HOST>       Legacy single-upstream target host [default: odoh.cloudflare-dns.com]
@@ -451,12 +595,77 @@ OPTIONS:
         --target-ip <IP>           Static IP override for target (single upstream only)
         --config-refresh <SECS>    ObliviousDoHConfigs refresh interval [default: 3600]
         --timeout <MS>             Upstream HTTPS timeout in milliseconds [default: 5000]
-        --padding <BYTES>          Block-aligned ODoH query padding bytes (0 = off) [default: 128]
-        --max-concurrency <N>      Max concurrent in-flight DNS queries [default: 64]
+        --padding <BYTES>          Block-aligned ODoH query padding (0 = off, max 4096) [default: 128]
+        --max-concurrency <N>      Max concurrent DNS queries (1..=32) [default: 16]
     -v, --verbose                  Enable verbose logging to stderr
     -h, --help                     Print help information
     -V, --version                  Print version information
 ",
         version = env!("CARGO_PKG_VERSION")
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_non_loopback_dns_listeners() {
+        for value in ["0.0.0.0:5300", "192.168.1.1:5300", "[::]:5300"] {
+            let addr = value.parse::<SocketAddr>().unwrap();
+            assert!(!listener_is_loopback(&addr), "unexpected loopback: {value}");
+        }
+        for value in ["127.0.0.1:5300", "[::1]:5300"] {
+            let addr = value.parse::<SocketAddr>().unwrap();
+            assert!(listener_is_loopback(&addr), "expected loopback: {value}");
+        }
+    }
+
+    #[test]
+    fn parses_https_endpoints() {
+        let ep = parse_https_url("https://example.com:8443/relay").unwrap();
+        assert_eq!(ep.host, "example.com");
+        assert_eq!(ep.port, 8443);
+        assert_eq!(ep.path, "/relay");
+    }
+
+    #[test]
+    fn parses_bracketed_ipv6_endpoint() {
+        let ep = parse_https_url("https://[2001:db8::1]/dns-query").unwrap();
+        assert_eq!(ep.host, "2001:db8::1");
+        assert_eq!(ep.port, 443);
+    }
+
+    #[test]
+    fn rejects_unsafe_or_invalid_endpoints() {
+        for value in [
+            "http://example.com/dns-query",
+            "https://user@example.com/dns-query",
+            "https://example.com:0/dns-query",
+            "https://example.com:65536/dns-query",
+            "https://example.com/a\r\nInjected: yes",
+            "https://example.com/dns-query?x=1",
+            "https://[not-ipv6]/dns-query",
+            "https://bad..example/dns-query",
+        ] {
+            assert!(parse_https_url(value).is_err(), "accepted {value}");
+        }
+    }
+
+    #[test]
+    fn decodes_hex_and_rejects_odd_length() {
+        assert_eq!(decode_hex("00:ab CD").unwrap(), [0x00, 0xab, 0xcd]);
+        assert!(decode_hex("abc").is_err());
+    }
+    #[test]
+    fn request_paths_are_bounded_and_header_safe() {
+        assert!(valid_request_path("/dns-query"));
+        assert!(!valid_request_path("/dns-query?token=x"));
+        assert!(!valid_request_path("/dns-query#fragment"));
+        assert!(!valid_request_path("/bad\\r\\nHeader: value"));
+        assert!(!valid_request_path(&format!(
+            "/{}",
+            "x".repeat(MAX_REQUEST_PATH_BYTES)
+        )));
+    }
 }

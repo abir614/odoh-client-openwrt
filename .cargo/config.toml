@@ -1,10 +1,9 @@
-# Common OpenWrt static musl cross-compilation targets.
+# OpenWrt musl cross-compilation targets.
 # Install a target with: rustup target add <target>
 # Build with: cargo build --release --target <target>
 
-# Because the default `tls-rustcrypto` feature is 100% pure Rust (no C/asm deps),
-# you typically only need the musl target installed. For MIPS/ARM targets where
-# LLVM/rust-lld needs a linker, uncomment the matching linker line below.
+# AWS-LC requires a target C/C++ toolchain at build time. MIPS targets additionally
+# use nightly Rust with build-std; the release workflow uses `cross` for these builds.
 
 # [target.aarch64-unknown-linux-musl]
 # linker = "aarch64-linux-musl-gcc"

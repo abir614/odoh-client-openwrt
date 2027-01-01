@@ -5,7 +5,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=odoh-client
-PKG_VERSION:=0.1.0
+PKG_VERSION:=0.1.5
 PKG_RELEASE:=1
 PKG_LICENSE:=MIT OR Apache-2.0
 
@@ -15,8 +15,9 @@ define Package/odoh-client
   SECTION:=net
   CATEGORY:=Network
   SUBMENU:=IP Addresses and Names
-  TITLE:=Pure-Rust Oblivious DoH (ODoH / RFC 9230) client
+  TITLE:=Rust-based Oblivious DoH (ODoH / RFC 9230) client
   URL:=https://www.rfc-editor.org/rfc/rfc9230
+  DEPENDS:=+libgcc +uclient-fetch +ca-bundle
 endef
 
 define Package/odoh-client/description
@@ -28,7 +29,7 @@ define Package/odoh-client/conffiles
 /etc/config/odoh-client
 endef
 
-# Expects a pre-built static musl binary placed at ./files/odoh-client
+# Expects a pre-built musl binary placed at ./files/odoh-client
 # or override Build/Compile to invoke `cargo build --release --target ...`.
 define Build/Compile
 	true
