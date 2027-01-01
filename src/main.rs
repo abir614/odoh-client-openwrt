@@ -86,7 +86,8 @@ fn main() -> ExitCode {
         Err(e) => eprintln!("[odoh-client] warning: warmup runtime unavailable: {e}"),
     }
 
-    let mut handles = Vec::with_capacity(cfg.listen.len());
+    let mut handles: Vec<thread::JoinHandle<std::io::Result<()>>> =
+        Vec::with_capacity(cfg.listen.len());
     for (idx, addr) in cfg.listen.iter().copied().enumerate() {
         let cli = client.clone();
         let query_budget = query_permits.clone();

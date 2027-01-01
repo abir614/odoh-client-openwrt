@@ -13,7 +13,7 @@ A lightweight, **Rust-based** [Oblivious DNS over HTTPS (ODoH / RFC 9230)](https
   - Single-threaded Tokio runtime (`current_thread`) for low RAM usage
   - Bounded in-flight DNS queries (default 16, maximum 256), TCP connections (maximum 16), UDP datagrams, HTTP headers/bodies, and idle TLS pools
   - Custom lightweight HTTP/1.1 keep-alive client (`MAX_IDLE_CONNS = 2` per proxy, `0` for hourly config fetches, no heavy `reqwest`/`hyper` dependency tree)
-  - Release profile tuned for pure-Rust crypto speed (`opt-level = 3`, LTO, `codegen-units = 1`, `panic = "abort"`, stripped)
+  - Release profile tuned for compact, fast native cryptography (`opt-level = 3`, LTO, `codegen-units = 1`, `panic = "abort"`, stripped)
 - **ODoH config-discovery privacy limitation**:
   - By default, the client fetches the target's public ODoH configuration directly over HTTPS. The target therefore sees the client's IP during configuration refresh, although the request contains only public-key configuration and no DNS question.
   - For deployments where this metadata matters, supply configuration out-of-band with `--odoh-config-hex` (rotation then becomes an operator responsibility) or route the client through a separate VPN/privacy egress. The client does not currently implement a dedicated proxy for config discovery.

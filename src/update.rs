@@ -137,10 +137,9 @@ fn update() -> Result<(), String> {
             .map_err(|e| format!("cannot remove previous rollback file: {e}"))?;
     }
 
-    fs::rename(&executable, &backup)
-        .map_err(|e| format!("cannot stage current executable for rollback: {e}"))?;
+    create_rollback_backup(&executable, &backup)?;
     if let Err(error) = fs::rename(&new_binary, &executable) {
-        let _ = fs::rename(&backup, &executable);
+        let _ = fs::remove_file(&backup);
         return Err(format!("atomic executable replacement failed: {error}"));
     }
     sync_parent(parent);
@@ -172,15 +171,12 @@ fn update() -> Result<(), String> {
             Err(error) => format!("could not restart service: {error}"),
             _ => "service did not appear in /proc after restart".to_string(),
         };
-        let failed = parent.join(format!(".odoh-client.failed-{pid}"));
-        let _ = fs::rename(&executable, &failed);
         if let Err(rollback_error) = fs::rename(&backup, &executable) {
-            let _ = fs::rename(&failed, &executable);
             return Err(format!(
-                "{detail}; automatic rollback also failed: {rollback_error}"
+                "{detail}; automatic rollback also failed: {rollback_error}; previous binary remains at {}",
+                backup.display()
             ));
         }
-        let _ = fs::remove_file(&failed);
         sync_parent(parent);
         let _ = Command::new("/etc/init.d/odoh-client")
             .arg("restart")
@@ -362,6 +358,19 @@ fn fetch_url(url: &str, destination: &Path, max_bytes: u64) -> Result<(), String
             }
         }
     }
+}
+
+fn create_rollback_backup(executable: &Path, backup: &Path) -> Result<(), String> {
+    if fs::hard_link(executable, backup).is_err() {
+        if let Err(error) = fs::copy(executable, backup) {
+            let _ = fs::remove_file(backup);
+            return Err(format!("cannot create rollback copy: {error}"));
+        }
+    }
+    File::open(backup)
+        .and_then(|file| file.sync_all())
+        .map_err(|e| format!("cannot sync rollback copy: {e}"))?;
+    Ok(())
 }
 
 fn check_file_size(path: &Path, maximum: u64, label: &str) -> Result<(), String> {
@@ -619,6 +628,27 @@ mod tests {
         write_test_elf(&wrong_endian, 1, 2, 8);
         assert!(validate_elf(&wrong_endian, "mipsel").is_err());
 
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn atomic_replacement_keeps_a_rollback_copy_and_restores_it_atomically() {
+        let root = std::env::temp_dir().join(format!("odoh-update-atomic-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let executable = root.join("odoh-client");
+        let backup = root.join(".odoh-client.previous");
+        let staged = root.join("odoh-client.new");
+        fs::write(&executable, b"old-binary").unwrap();
+        fs::write(&staged, b"new-binary").unwrap();
+
+        create_rollback_backup(&executable, &backup).unwrap();
+        fs::rename(&staged, &executable).unwrap();
+        assert_eq!(fs::read(&executable).unwrap(), b"new-binary");
+        assert_eq!(fs::read(&backup).unwrap(), b"old-binary");
+
+        fs::rename(&backup, &executable).unwrap();
+        assert_eq!(fs::read(&executable).unwrap(), b"old-binary");
         let _ = fs::remove_dir_all(root);
     }
 

@@ -220,14 +220,8 @@ async fn exchange(
     let mut buf = Vec::with_capacity(2048);
     let mut tmp = [0u8; 2048];
     let header_end = loop {
-        if let Some(idx) = find_header_end(&buf) {
+        if let Some(idx) = find_bounded_header_end(&buf)? {
             break idx;
-        }
-        if buf.len() >= MAX_HEADER_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "HTTP response headers too large",
-            ));
         }
         let n = stream.read(&mut tmp).await?;
         if n == 0 {
@@ -490,6 +484,25 @@ fn valid_trailer_line(line: &[u8]) -> bool {
     line.is_ascii() && line.contains(&b':') && !line.starts_with(b":")
 }
 
+fn find_bounded_header_end(buf: &[u8]) -> io::Result<Option<usize>> {
+    if let Some(end) = find_header_end(buf) {
+        if end > MAX_HEADER_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "HTTP response headers too large",
+            ));
+        }
+        return Ok(Some(end));
+    }
+    if buf.len() >= MAX_HEADER_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "HTTP response headers too large",
+        ));
+    }
+    Ok(None)
+}
+
 fn find_header_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n")
 }
@@ -575,6 +588,18 @@ mod tests {
         assert!(!valid_trailer_line(b""));
         assert!(!valid_trailer_line(b"malformed"));
         assert!(!valid_trailer_line(b": invalid"));
+    }
+
+    #[test]
+    fn bounded_header_search_rejects_headers_over_limit_even_when_terminator_arrives_in_same_read() {
+        let mut oversized = vec![b'a'; MAX_HEADER_BYTES + 1];
+        oversized.extend_from_slice(b"\r\n\r\n");
+        assert!(find_bounded_header_end(&oversized).is_err());
+        assert!(find_bounded_header_end(&vec![b'a'; MAX_HEADER_BYTES]).is_err());
+        assert_eq!(
+            find_bounded_header_end(b"HTTP/1.1 200 OK\r\n\r\n").unwrap(),
+            Some(22)
+        );
     }
 
     #[test]
