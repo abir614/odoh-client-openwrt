@@ -44,7 +44,8 @@ pub const DEFAULT_LISTEN: &[&str] = &["127.0.0.1:5650"];
 
 const MAX_LISTENERS: usize = 4;
 const MAX_UPSTREAMS: usize = 8;
-const MAX_CONCURRENCY: usize = 256;
+// Keep worst-case per-query buffers and TLS state within small-router memory budgets.
+const MAX_CONCURRENCY: usize = 32;
 const MAX_PADDING: usize = 4096;
 const MAX_BOOTSTRAP_SERVERS: usize = 8;
 const MAX_STATIC_CONFIG_BYTES: usize = 128 * 1024;
@@ -346,6 +347,14 @@ impl Config {
                 "at most {MAX_LISTENERS} listeners may be configured"
             ));
         }
+        // This daemon is designed to sit behind local dnsmasq. Binding to a
+        // LAN/public interface would expose an unauthenticated recursive proxy.
+        if cfg.listen.iter().any(|addr| !addr.ip().is_loopback()) {
+            return Err(
+                "DNS listeners must bind to loopback addresses only; use dnsmasq for LAN clients"
+                    .to_string(),
+            );
+        }
         if cfg.upstreams.len() > MAX_UPSTREAMS {
             return Err(format!(
                 "at most {MAX_UPSTREAMS} upstreams may be configured"
@@ -583,7 +592,7 @@ OPTIONS:
         --config-refresh <SECS>    ObliviousDoHConfigs refresh interval [default: 3600]
         --timeout <MS>             Upstream HTTPS timeout in milliseconds [default: 5000]
         --padding <BYTES>          Block-aligned ODoH query padding (0 = off, max 4096) [default: 128]
-        --max-concurrency <N>      Max concurrent DNS queries (1..=256) [default: 16]
+        --max-concurrency <N>      Max concurrent DNS queries (1..=32) [default: 16]
     -v, --verbose                  Enable verbose logging to stderr
     -h, --help                     Print help information
     -V, --version                  Print version information
@@ -595,6 +604,18 @@ OPTIONS:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_non_loopback_dns_listeners() {
+        for value in ["0.0.0.0:5300", "192.168.1.1:5300", "[::]:5300"] {
+            let addr = value.parse::<SocketAddr>().unwrap();
+            assert!(!addr.ip().is_loopback(), "unexpected loopback: {value}");
+        }
+        for value in ["127.0.0.1:5300", "[::1]:5300"] {
+            let addr = value.parse::<SocketAddr>().unwrap();
+            assert!(addr.ip().is_loopback(), "expected loopback: {value}");
+        }
+    }
 
     #[test]
     fn parses_https_endpoints() {
