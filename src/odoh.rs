@@ -7,6 +7,7 @@ use odoh_rs::{
     ObliviousDoHConfigs, ObliviousDoHMessage, ObliviousDoHMessagePlaintext,
 };
 use tokio::sync::{Mutex, RwLock};
+use tokio::time::timeout;
 
 use crate::config::{Config, Upstream};
 use crate::http::{percent_encode, HttpsClient};
@@ -43,6 +44,7 @@ pub struct OdohClient {
     upstreams: Vec<UpstreamClient>,
     next_idx: AtomicUsize,
     started_at: Instant,
+    query_timeout: Duration,
     verbose: bool,
 }
 
@@ -79,6 +81,7 @@ impl OdohClient {
             upstreams,
             next_idx: AtomicUsize::new(0),
             started_at: Instant::now(),
+            query_timeout: cfg.query_timeout,
             verbose: cfg.verbose,
         })
     }
@@ -103,6 +106,20 @@ impl OdohClient {
     /// Resolves a wire-format DNS query using round-robin load balancing with automatic failover
     /// across all configured relay+target combinations.
     pub async fn resolve(&self, dns_query: &[u8]) -> io::Result<Vec<u8>> {
+        timeout(self.query_timeout, self.resolve_inner(dns_query))
+            .await
+            .map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!(
+                        "DNS query exceeded its overall {} ms deadline",
+                        self.query_timeout.as_millis()
+                    ),
+                )
+            })?
+    }
+
+    async fn resolve_inner(&self, dns_query: &[u8]) -> io::Result<Vec<u8>> {
         let count = self.upstreams.len();
         let start = self.next_idx.fetch_add(1, Ordering::Relaxed) % count;
         let now = self.now_secs();
