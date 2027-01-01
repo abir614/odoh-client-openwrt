@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Maintenance rebuild of the current release, or a new major release"
+        description: "Publish the next patch (maintenance) release, or start a new major release"
         required: true
         default: "maintenance"
         type: choice
@@ -37,27 +37,28 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Select maintenance tag or next major version
+      - name: Select next patch or major version
         id: next
         env:
           MODE: ${{ inputs.mode || 'maintenance' }}
         run: |
           LATEST=$(git tag --list "v[0-9]*.[0-9]*.[0-9]*" --sort=-v:refname | head -n1 || true)
+          if [ -z "$LATEST" ]; then
+            echo "::error::No existing semantic-version tag found; create the initial release tag first."
+            exit 1
+          fi
+          CURRENT="${LATEST#v}"
+          PACKAGE_VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          if [ "$PACKAGE_VERSION" != "$CURRENT" ]; then
+            echo "::error::Cargo.toml version ($PACKAGE_VERSION) does not match latest release tag ($LATEST). Reconcile version metadata before releasing."
+            exit 1
+          fi
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT"
           if [ "$MODE" = "maintenance" ]; then
-            VER=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
-            NEXT="v${VER}"
-            if [ -z "$LATEST" ] || ! git show-ref --verify --quiet "refs/tags/$NEXT"; then
-              echo "::error::Maintenance mode requires the existing tag $NEXT"
-              exit 1
-            fi
+            PATCH=$((PATCH + 1))
+            NEXT="v${MAJOR}.${MINOR}.${PATCH}"
           elif [ "$MODE" = "major" ]; then
-            if [ -z "$LATEST" ]; then
-              MAJOR=1
-            else
-              VER="${LATEST#v}"
-              IFS='.' read -r MAJOR _MINOR _PATCH <<< "$VER"
-              MAJOR=$((MAJOR + 1))
-            fi
+            MAJOR=$((MAJOR + 1))
             NEXT="v${MAJOR}.0.0"
           else
             echo "::error::Unsupported release mode: $MODE"
@@ -301,13 +302,11 @@ jobs:
       - name: Commit version metadata and lockfile
         env:
           VERSION: ${{ needs.version.outputs.version }}
-          MODE: ${{ needs.version.outputs.mode }}
         run: |
+          set -euo pipefail
           VER="${VERSION#v}"
-          if [ "$MODE" = "major" ]; then
-            sed -i "0,/^version = \".*\"/s//version = \"${VER}\"/" Cargo.toml
-            sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=${VER}/" openwrt/Makefile
-          fi
+          sed -i "0,/^version = \".*\"/s//version = \"${VER}\"/" Cargo.toml
+          sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=${VER}/" openwrt/Makefile
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           cp release-assets/Cargo.lock Cargo.lock
@@ -316,10 +315,11 @@ jobs:
             git commit -m "chore: sync release metadata for ${VERSION}"
             git push origin HEAD:main
           fi
-      - name: Update existing maintenance release or publish major release
+      - name: Publish next patch or major release
         uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           tag_name: ${{ needs.version.outputs.version }}
+          target_commitish: main
           name: ${{ needs.version.outputs.version }}
           files: |
             release-assets/*.tar.gz
@@ -328,7 +328,7 @@ jobs:
             release-assets/UPDATE-MANIFEST.txt.sig
           overwrite_files: true
           generate_release_notes: false
-          body: ${{ needs.version.outputs.mode == 'maintenance' && 'Maintenance rebuild of the existing release. No new version or tag was created.' || 'Major release.' }}
+          body: ${{ needs.version.outputs.mode == 'maintenance' && 'Maintenance patch release.' || 'Major release.' }}
 
       - name: Publish updater manifest after release is available
         env:
