@@ -565,7 +565,7 @@ fn hex_nibble(b: u8) -> Result<u8, String> {
 fn print_help() {
     println!(
         "\
-odoh-client {version} — Pure-Rust Oblivious DoH (RFC 9230) DNS forwarder for OpenWrt
+odoh-client {version} — Rust-based Oblivious DoH (RFC 9230) DNS forwarder for OpenWrt
 
 USAGE:
     odoh-client [OPTIONS]
