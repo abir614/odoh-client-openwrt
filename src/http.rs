@@ -494,7 +494,7 @@ fn find_bounded_header_end(buf: &[u8]) -> io::Result<Option<usize>> {
         }
         return Ok(Some(end));
     }
-    if buf.len() >= MAX_HEADER_BYTES {
+    if buf.len() > MAX_HEADER_BYTES + 3 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "HTTP response headers too large",
@@ -596,7 +596,17 @@ mod tests {
         let mut oversized = vec![b'a'; MAX_HEADER_BYTES + 1];
         oversized.extend_from_slice(b"\r\n\r\n");
         assert!(find_bounded_header_end(&oversized).is_err());
-        assert!(find_bounded_header_end(&vec![b'a'; MAX_HEADER_BYTES]).is_err());
+        assert!(find_bounded_header_end(&vec![b'a'; MAX_HEADER_BYTES + 4]).is_err());
+
+        let mut split_delimiter = vec![b'a'; MAX_HEADER_BYTES];
+        split_delimiter.extend_from_slice(b"\r\n\r");
+        assert_eq!(find_bounded_header_end(&split_delimiter).unwrap(), None);
+        split_delimiter.push(b'\n');
+        assert_eq!(
+            find_bounded_header_end(&split_delimiter).unwrap(),
+            Some(MAX_HEADER_BYTES)
+        );
+
         assert_eq!(
             find_bounded_header_end(b"HTTP/1.1 200 OK\r\n\r\n").unwrap(),
             Some(15)
