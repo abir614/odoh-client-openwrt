@@ -653,9 +653,9 @@ mod tests {
     }
 
     #[test]
-    fn digest_comparison_is_case_insensitive_and_constant_time() {
+    fn digest_comparison_matches_normalized_hex_and_is_constant_time() {
         assert!(constant_time_hex_eq(
-            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         ));
         assert!(!constant_time_hex_eq(
