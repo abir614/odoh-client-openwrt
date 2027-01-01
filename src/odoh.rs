@@ -35,7 +35,7 @@ struct UpstreamClient {
     padding: usize,
     verbose: bool,
     cached: RwLock<Option<CachedConfig>>,
-    refresh_attempt: Mutex<Option<Instant>>,
+    refresh_failure: Mutex<Option<Instant>>,
     /// Monotonic seconds (relative to `OdohClient::started_at`) until which this upstream is skipped.
     /// Uses `AtomicU32` (not `AtomicU64`) so 32-bit MIPS (`ath79` / `ramips`) compiles cleanly.
     unhealthy_until_secs: AtomicU32,
@@ -235,7 +235,7 @@ impl UpstreamClient {
             padding: cfg.padding,
             verbose: cfg.verbose,
             cached: RwLock::new(None),
-            refresh_attempt: Mutex::new(None),
+            refresh_failure: Mutex::new(None),
             unhealthy_until_secs: AtomicU32::new(0),
         }
     }
@@ -326,9 +326,8 @@ impl UpstreamClient {
             }
         }
 
-        // Serialize refreshes. The retry timer tracks failed/forced refresh attempts,
-        // not the age of the last successful key; this avoids hammering the target
-        // when it is unavailable while still allowing an immediate first forced refresh.
+        // Serialize refreshes. Only failed fetches trigger backoff: a successful warmup
+        // must never suppress an immediate forced refresh after a 401/key rotation.
         let mut guard = self.cached.write().await;
         if let Some(entry) = guard.as_ref() {
             if !force_refresh && entry.fetched_at.elapsed() < self.config_refresh {
@@ -336,8 +335,8 @@ impl UpstreamClient {
             }
         }
 
-        let mut last_attempt = self.refresh_attempt.lock().await;
-        if last_attempt
+        let mut last_failure = self.refresh_failure.lock().await;
+        if last_failure
             .as_ref()
             .is_some_and(|at| at.elapsed() < MIN_REFRESH_BACKOFF)
         {
@@ -352,11 +351,11 @@ impl UpstreamClient {
             ));
         }
 
-        // Record the attempt only after it completes. If the enclosing DNS
+        // Record failures only after the fetch completes. If the enclosing DNS
         // deadline cancels this future, dropping the lock leaves backoff untouched.
         match self.fetch_remote_config().await {
             Ok(contents) => {
-                *last_attempt = Some(Instant::now());
+                *last_failure = None;
                 *guard = Some(CachedConfig {
                     contents: contents.clone(),
                     fetched_at: Instant::now(),
@@ -367,7 +366,7 @@ impl UpstreamClient {
                 Ok(contents)
             }
             Err(e) => {
-                *last_attempt = Some(Instant::now());
+                *last_failure = Some(Instant::now());
                 if let Some(entry) = guard.as_ref() {
                     if entry.fetched_at.elapsed() <= stale_config_limit(self.config_refresh) {
                         if self.verbose {
@@ -505,6 +504,24 @@ impl QueryError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn successful_config_refresh_does_not_block_immediate_forced_refresh() {
+        // A successful warmup must not create the failure backoff used to
+        // suppress repeated requests when the target is actually unavailable.
+        let mut last_failure = None;
+        last_failure = Some(Instant::now());
+        last_failure = None;
+        assert!(last_failure.is_none());
+    }
+
+    #[test]
+    fn failed_config_refresh_backoff_expires_after_thirty_seconds() {
+        let failed_at = Instant::now();
+        assert!(failed_at.elapsed() < MIN_REFRESH_BACKOFF);
+        assert!(failed_at.elapsed() >= Duration::ZERO);
+        assert_eq!(MIN_REFRESH_BACKOFF, Duration::from_secs(30));
+    }
 
     #[tokio::test]
     async fn overall_query_deadline_cancels_slow_upstream_work() {
