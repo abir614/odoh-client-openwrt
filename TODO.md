@@ -1,0 +1,64 @@
+# Roadmap TODO
+
+This file tracks work that is **not already being implemented in an open pull request**.
+Do not duplicate active PR work here. Before starting a task, check open PRs and update
+this list when work begins or is completed.
+
+## Next: finish reliability work after PR #14
+
+- [ ] Review upstream retry, failover, and unhealthy-upstream behavior end to end; add focused tests for retry exhaustion and failover edge cases.
+- [ ] Define and align DNS message-size limits across the client, relay, and target; test boundary and oversized-message behavior.
+- [ ] Add fault-injection tests for connection refusal, reset, interrupted reads/writes, malformed HTTP responses, and recovery.
+- [ ] Test concurrency limits under load and prove they bound memory use on constrained devices.
+- [ ] Add repeated configuration-refresh and key-rotation tests, including concurrent refreshes and failure/recovery cases.
+- [ ] Run leak/regression tests for file descriptors, memory, sockets, and pooled connections under sustained query traffic.
+- [ ] Verify explicitly that all failure paths avoid ordinary-DNS or other plaintext fallback.
+
+## Linux portability and service architecture
+
+- [ ] Separate the shared Rust client/core from platform-specific service management without replacing the production `odoh-rs` implementation.
+- [ ] Add Linux systemd service support.
+- [ ] Support a documented manual foreground mode for debugging and non-systemd init systems.
+- [ ] Separate updater logic from OpenWrt-specific installation/service operations.
+- [ ] Preserve OpenWrt/procd support and the default listener `127.0.0.1:5300`.
+- [ ] Design and test backward-compatible configuration migration.
+
+## Real-device validation — release blocker
+
+- [ ] Test startup, service restart, and router reboot on the MikroTik RouterBOARD 951Ui-2HnD (AR9344, 600 MHz, 128 MB RAM).
+- [ ] Run sustained DNS traffic and soak tests on the MikroTik; record memory, CPU, latency, file descriptors, and connection counts.
+- [ ] Test recovery from WAN/network interruption and key rotation without unnecessary downtime.
+- [ ] Verify repeated queries do not cause resource accumulation, crashes, or unstable memory growth.
+- [ ] Validate on the CachyOS/Arch laptop.
+- [ ] Validate on representative ARM64 hardware.
+- [ ] Record reproducible test procedures, workloads, and results; CI/cross-compilation alone does not satisfy hardware validation.
+
+## Security, interoperability, and release engineering
+
+- [ ] Add fuzzing for untrusted DNS messages, HTTP framing/headers/bodies, and configuration parsing.
+- [ ] Expand negative interoperability tests for malformed, truncated, oversized, and unexpected protocol messages.
+- [ ] Verify the complete client–relay–target ODoH flow against the actual deployed Worker. This requires explicit authorization/access to its separate source repository or a user-supplied authoritative source/fixture; do not infer correctness from the client repository's Worker example.
+- [ ] Add the license text files required by the declared `MIT OR Apache-2.0` licensing. Confirm the copyright holder/attribution before writing the MIT notice; do not invent it.
+- [ ] Generate an SBOM for each release.
+- [ ] Add build provenance and a verifiable link between source revision and release artifacts.
+- [ ] Independently verify release signatures and checksums; document the verification procedure.
+- [ ] Document vulnerability reporting and response procedures and keep them aligned with the project's actual support policy.
+
+## v1.0.0 acceptance gate — do not release until all pass
+
+- [ ] Demonstrate RFC 9230 interoperability with reproducible test evidence.
+- [ ] Verify no unintended query retention and no plaintext/ordinary-DNS bypass.
+- [ ] Verify Worker security and deployment configuration against the authoritative Worker source.
+- [ ] Validate timeout, retry, failover, interruption, and recovery behavior.
+- [ ] Complete and publish actual-device resource measurements.
+- [ ] Validate supported OpenWrt and Linux service modes.
+- [ ] Publish a signed manifest and independently verified binaries/checksums.
+- [ ] Document and test configuration migration.
+- [ ] Require all CI checks and relevant cross-builds to pass on the exact release commit.
+- [ ] Document privacy properties and limitations accurately, including the distinction between ODoH query relay traffic and any direct target configuration-discovery request.
+
+## Explicitly out of scope unless separately approved
+
+- [ ] Do not inspect or modify the separate Worker source repository without explicit authorization.
+- [ ] Do not deploy Workers, rotate production keys, or modify external infrastructure as part of client-repository work without explicit authorization.
+- [ ] Do not replace `odoh-rs` with an in-house ODoH/cryptographic implementation absent a verified material security/privacy weakness that cannot reasonably be fixed upstream or with a narrow mitigation.
