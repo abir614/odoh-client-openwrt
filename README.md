@@ -31,40 +31,59 @@ A lightweight, **Rust-based** [Oblivious DNS over HTTPS (ODoH / RFC 9230)](https
 - **Local UDP & TCP DNS listener**:
   - Defaults to `127.0.0.1:5650` (add more `--listen` addresses for extra listener threads). Let `dnsmasq` handle DNS caching.
 - **OpenWrt `procd` + UCI integration**:
-  - Ready-to-use init script, UCI config, and package `Makefile` under `openwrt/`.
+  - Init script, UCI config, and a package Makefile template under `openwrt/`.
+  - The package template expects a prebuilt binary at `openwrt/files/odoh-client`; copy the matching binary from a release archive there before building an `.ipk`.
   - The service runs as the unprivileged `nobody:nogroup` account; the default loopback listener requires no elevated privileges.
 
 > **TLS build note:** Rustls uses its first-party AWS-LC provider. AWS-LC supports MIPS Linux builds, but those targets require nightly Rust and a target C/C++ toolchain. The release workflow builds MIPS targets with `cross` and `-Z build-std=std,panic_abort`. A successful cross-build still needs runtime verification on the target router.
 
 ## Build
 
-Requires Rust (`rustup` / `cargo`).
+Requires Rust (`rustup` / `cargo`) and a C/C++ toolchain for AWS-LC. Cross-compiling uses Docker and `cross` 0.2.5.
 
 ### Native build
+
 ```sh
 cargo build --release
 ```
 
 ### Cross-compiling for OpenWrt (static musl)
+
+Install `cross`:
+
 ```sh
-# Examples: aarch64-unknown-linux-musl, armv7-unknown-linux-musleabihf,
-#           mipsel-unknown-linux-musl, mips-unknown-linux-musl, x86_64-unknown-linux-musl
-rustup target add aarch64-unknown-linux-musl
-cargo build --release --target aarch64-unknown-linux-musl
+cargo install cross --version 0.2.5
 ```
-See [.cargo/config.toml](.cargo/config.toml) for linker configuration hints.
 
-For the big-endian ath79/MIPS target, install nightly Rust with `rust-src` and `cross` 0.2.5, then build with:
+For stable musl targets such as x86_64, aarch64, and armv7:
 
 ```sh
+cross build --locked --release --target aarch64-unknown-linux-musl
+```
+
+For the big-endian ath79/MIPS target:
+
+```sh
+rustup toolchain install nightly-2027-01-01 --component rust-src
 cross +nightly-2027-01-01 build --locked --release \
   --target mips-unknown-linux-musl \
   --no-default-features --features tls-aws-lc-rs \
   -Z build-std=std,panic_abort
 ```
 
-MIPSel builds use the static-relocation workaround and target C compiler configured in the release workflow.
+For MIPSel, the release workflow applies the required static-relocation workaround:
 
+```sh
+RUSTFLAGS="-C relocation-model=static" \
+CC_mipsel_unknown_linux_musl=mipsel-linux-muslsf-gcc \
+AR_mipsel_unknown_linux_musl=mipsel-linux-muslsf-ar \
+cross +nightly-2027-01-01 build --locked --release \
+  --target mipsel-unknown-linux-musl \
+  --no-default-features --features tls-aws-lc-rs \
+  -Z build-std=std,panic_abort
+```
+
+See [.cargo/config.toml](.cargo/config.toml) for linker configuration hints. The release workflow uses the same pinned Rust and `cross` versions. A successful cross-build still needs runtime verification on the target router.
 ## Usage
 
 With no `--upstream` flag, `odoh-client` defaults to **2 independently operated relay services** (`odoh-relay.edgecompute.app` on Fastly and `odoh-relay.numa.rs` on Hetzner), both forwarding to Cloudflare's ODoH target (`odoh.cloudflare-dns.com`).
