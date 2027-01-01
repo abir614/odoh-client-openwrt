@@ -1,5 +1,13 @@
 # Roadmap TODO
 
+## Maintenance rules
+
+- Keep this file limited to work that is still outstanding and is not already being implemented in an open PR.
+- After **every verified success**, immediately tick the corresponding item(s) here. Do not tick work merely because code was written; require the relevant tests, review, CI, or real-device evidence for that task.
+- If a task moves into an active PR, remove it from the outstanding list while that PR is in progress; restore it if the work is abandoned or fails.
+- When **all items in a scope** are verified complete, remove that entire scope from this file. Do not leave a completed scope or its checked sub-items in TODO.md. Keep only genuinely unfinished scopes and gates.
+- Before each new task, check this file and open PRs so work is neither forgotten nor duplicated. Keep the v1.0.0 gate until every acceptance criterion is independently satisfied.
+
 This file tracks work that is **not already being implemented in an open pull request**.
 Do not duplicate active PR work here. Before starting a task, check open PRs and update
 this list when work begins or is completed.
