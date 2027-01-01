@@ -40,7 +40,7 @@ pub const DEFAULT_UPSTREAMS: &[(&str, &str)] = &[
 ];
 
 /// Default local listen address (one dedicated thread per address; add more with `--listen`).
-pub const DEFAULT_LISTEN: &[&str] = &["127.0.0.1:5650"];
+pub const DEFAULT_LISTEN: &[&str] = &["127.0.0.1:5300"];
 
 const MAX_LISTENERS: usize = 4;
 const MAX_UPSTREAMS: usize = 8;
@@ -299,7 +299,7 @@ impl Config {
             });
         }
 
-        // Default to 1 local listener thread (127.0.0.1:5650).
+        // Default to 1 local listener thread (127.0.0.1:5300).
         if cfg.listen.is_empty() {
             for addr in DEFAULT_LISTEN {
                 let socket_addr = addr
@@ -587,7 +587,7 @@ UPSTREAMS (round-robin load balancing with automatic failover):
 
 OPTIONS:
     -l, --listen <ADDR:PORT>       Local UDP/TCP listen address (repeatable or comma-separated;
-                                   one thread per address) [default: 127.0.0.1:5650]
+                                   one thread per address) [default: 127.0.0.1:5300]
         --target-config-path <P>   Target config path [default: /.well-known/odohconfigs]
         --odoh-config-hex <HEX>    Static hex-encoded ObliviousDoHConfigs (single upstream only)
     -b, --bootstrap <IP[:PORT],..> Bootstrap DNS server(s) for resolving proxy/target hostnames
@@ -608,6 +608,11 @@ OPTIONS:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_listener_uses_loopback_port_5300() {
+        assert_eq!(DEFAULT_LISTEN, &["127.0.0.1:5300"]);
+    }
 
     #[test]
     fn rejects_non_loopback_dns_listeners() {
