@@ -11,7 +11,7 @@ A lightweight, **Rust-based** [Oblivious DNS over HTTPS (ODoH / RFC 9230)](https
   - MIPS targets require nightly Rust with `build-std` and a matching C/C++ cross-toolchain.
 - **Minimal OpenWrt footprint**:
   - Single-threaded Tokio runtime (`current_thread`) for low RAM usage
-  - Bounded in-flight DNS queries (default 16, maximum 256), TCP connections (maximum 16), UDP datagrams, HTTP headers/bodies, and idle TLS pools
+  - Bounded in-flight DNS queries (default 16, maximum 32), TCP connections (maximum 16), UDP datagrams, HTTP headers/bodies, and idle TLS pools
   - Custom lightweight HTTP/1.1 keep-alive client (`MAX_IDLE_CONNS = 2` per proxy, `0` for hourly config fetches, no heavy `reqwest`/`hyper` dependency tree)
   - Release profile tuned for compact, fast native cryptography (`opt-level = 3`, LTO, `codegen-units = 1`, `panic = "abort"`, stripped)
 - **ODoH config-discovery privacy limitation**:
@@ -29,7 +29,7 @@ A lightweight, **Rust-based** [Oblivious DNS over HTTPS (ODoH / RFC 9230)](https
   - Fetches `/.well-known/odohconfigs` on startup and refreshes periodically (or on HTTP 401 / decryption failure).
   - Supports `--odoh-config-hex` for static target configs; static config and `--proxy-ip`/`--target-ip` overrides require exactly one configured upstream.
 - **Local UDP & TCP DNS listener**:
-  - Defaults to `127.0.0.1:5650` (add more `--listen` addresses for extra listener threads). Let `dnsmasq` handle DNS caching.
+  - Defaults to `127.0.0.1:5650` (additional listeners must also be loopback-only). Non-loopback binds are rejected to prevent exposing an unauthenticated recursive proxy. Let `dnsmasq` handle DNS caching.
 - **OpenWrt `procd` + UCI integration**:
   - Init script, UCI config, and a package Makefile template under `openwrt/`.
   - The package template expects a prebuilt binary at `openwrt/files/odoh-client`; copy the matching binary from a release archive there before building an `.ipk`.
