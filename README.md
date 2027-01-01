@@ -144,7 +144,8 @@ odoh-client update
 The updater:
 - Retrieves the approved update manifest from the latest GitHub Release asset first, then falls back to `raw.githubusercontent.com` and jsDelivr.
 - Does not call the GitHub REST API and therefore does not consume its unauthenticated API request quota.
-- Downloads the architecture-specific v0.1.5 (or later major) archive over HTTPS and checks its SHA-256 digest against the manifest before installation.
+- Downloads the update manifest and its detached Ed25519 signature from the same source, verifies the signature against the public key pinned in the client binary, and only then parses the manifest or downloads an archive.
+- Checks the archive's SHA-256 digest against the authenticated manifest before installation.
 - Rejects downgrades, unexpected archive names, wrong ELF architectures, and unverified downloads.
 - Stages the new binary on the same filesystem, atomically replaces `/usr/sbin/odoh-client`, retains the previous binary at `/usr/sbin/.odoh-client.previous`, and restarts the procd service. If restart fails, it restores the previous binary.
 
@@ -152,7 +153,7 @@ The updater requires OpenWrt's `uclient-fetch` (with certificate validation), `c
 
 **Version policy:** routine fixes rebuild and replace the assets attached to the existing `v0.1.5` release. They do not create a new version or tag. The manual release workflow offers only a maintenance rebuild or a new major version. The updater can therefore install a same-version maintenance binary when its digest differs, without treating it as a downgrade.
 
-**Mirror and trust:** the manifest has a GitHub Release download URL, a GitHub Raw URL, and a jsDelivr mirror. Release binaries are downloaded from GitHub's release CDN, not from an unknown third-party binary proxy. SHA-256 protects against corruption or mismatched downloads; the manifest and binary still share the repository/release trust root, so this is not a detached cryptographic signature. Running `odoh-client update` contacts GitHub and may contact jsDelivr; those services can see the router's public egress IP. Update metadata and downloads are separate from ODoH and are not anonymized by the DNS relay.
+**Update authenticity and trust:** each manifest is signed with Ed25519 in the manual GitHub Actions release workflow. The workflow verifies that the configured `ODOH_UPDATE_SIGNING_PRIVATE_KEY` secret matches the public key pinned in the client before signing. The updater requires a valid detached signature from the same source as the manifest before parsing it; SHA-256 then checks archive integrity against that authenticated manifest. GitHub Release, GitHub Raw, and jsDelivr metadata mirrors are supported. The signing private key must remain only in GitHub Actions Secrets and must never be committed or copied to a router. Rotating the signing key requires a client update that pins the replacement public key before switching the workflow secret. Running `odoh-client update` contacts GitHub and may contact jsDelivr; those services can see the router's public egress IP. Update metadata and downloads are separate from ODoH and are not anonymized by the DNS relay.
 
 ## Architecture
 
