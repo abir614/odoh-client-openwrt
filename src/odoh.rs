@@ -138,7 +138,7 @@ impl OdohClient {
             let until = u.unhealthy_until_secs.load(Ordering::Relaxed);
             let is_unhealthy = until > now;
 
-            if has_healthy && is_unhealthy {
+            if should_skip_unhealthy_upstream(is_unhealthy, has_healthy) {
                 continue;
             }
 
@@ -561,6 +561,12 @@ fn query_deadline_error(deadline: Duration) -> io::Error {
     )
 }
 
+/// Skip an upstream in cooldown only while at least one other upstream is healthy.
+/// If every upstream is cooling down, probe them in round-robin order for recovery.
+fn should_skip_unhealthy_upstream(is_unhealthy: bool, has_healthy: bool) -> bool {
+    has_healthy && is_unhealthy
+}
+
 fn refresh_was_completed_by_another_request(
     observed_generation: Option<u32>,
     current_generation: u32,
@@ -633,6 +639,17 @@ impl QueryError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unhealthy_upstream_is_skipped_when_an_alternative_is_healthy() {
+        assert!(should_skip_unhealthy_upstream(true, true));
+        assert!(!should_skip_unhealthy_upstream(false, true));
+    }
+
+    #[test]
+    fn all_unhealthy_upstreams_are_probed_for_recovery() {
+        assert!(!should_skip_unhealthy_upstream(true, false));
+    }
 
     #[test]
     fn concurrent_key_refresh_reuses_newer_config_generation() {
