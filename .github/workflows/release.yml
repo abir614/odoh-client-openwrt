@@ -319,6 +319,7 @@ jobs:
         uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           tag_name: ${{ needs.version.outputs.version }}
+          target_commitish: main
           name: ${{ needs.version.outputs.version }}
           files: |
             release-assets/*.tar.gz
@@ -327,7 +328,7 @@ jobs:
             release-assets/UPDATE-MANIFEST.txt.sig
           overwrite_files: true
           generate_release_notes: false
-          body: ${{ needs.version.outputs.mode == 'maintenance' && 'Maintenance rebuild of the existing release. No new version or tag was created.' || 'Major release.' }}
+          body: ${{ needs.version.outputs.mode == 'maintenance' && 'Maintenance patch release.' || 'Major release.' }}
 
       - name: Publish updater manifest after release is available
         env:
