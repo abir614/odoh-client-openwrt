@@ -309,27 +309,27 @@ impl UpstreamClient {
             }
         }
 
+        let mut last_attempt = self.refresh_attempt.lock().await;
+        if last_attempt
+            .as_ref()
+            .is_some_and(|at| at.elapsed() < MIN_REFRESH_BACKOFF)
         {
-            let mut last_attempt = self.refresh_attempt.lock().await;
-            if last_attempt
-                .as_ref()
-                .is_some_and(|at| at.elapsed() < MIN_REFRESH_BACKOFF)
-            {
-                if let Some(entry) = guard.as_ref() {
-                    if entry.fetched_at.elapsed() <= stale_config_limit(self.config_refresh) {
-                        return Ok(entry.contents.clone());
-                    }
+            if let Some(entry) = guard.as_ref() {
+                if entry.fetched_at.elapsed() <= stale_config_limit(self.config_refresh) {
+                    return Ok(entry.contents.clone());
                 }
-                return Err(io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "ODoH config refresh is in backoff and no usable cached config is available",
-                ));
             }
-            *last_attempt = Some(Instant::now());
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "ODoH config refresh is in backoff and no usable cached config is available",
+            ));
         }
 
+        // Record the attempt only after it completes. If the enclosing DNS
+        // deadline cancels this future, dropping the lock leaves backoff untouched.
         match self.fetch_remote_config().await {
             Ok(contents) => {
+                *last_attempt = Some(Instant::now());
                 *guard = Some(CachedConfig {
                     contents: contents.clone(),
                     fetched_at: Instant::now(),
@@ -340,6 +340,7 @@ impl UpstreamClient {
                 Ok(contents)
             }
             Err(e) => {
+                *last_attempt = Some(Instant::now());
                 if let Some(entry) = guard.as_ref() {
                     if entry.fetched_at.elapsed() <= stale_config_limit(self.config_refresh) {
                         if self.verbose {
