@@ -504,10 +504,6 @@ fn decode_dns_name(packet: &[u8], start: usize) -> io::Result<(Vec<Vec<u8>>, usi
         }
         let end = position.checked_add(label_len).ok_or_else(|| invalid_dns("DNS label offset overflow"))?;
         let label = packet.get(position..end).ok_or_else(|| invalid_dns("truncated DNS label"))?;
-        if !label.iter().all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-' || *byte == b'_' || *byte >= 0x80) {
-            // DNS labels are opaque octet strings; this check intentionally rejects no
-            // non-ASCII octets, while preserving ordinary punctuation and binary labels.
-        }
         labels.push(label.iter().map(u8::to_ascii_lowercase).collect());
         position = end;
     }
@@ -716,11 +712,16 @@ mod tests {
 
     #[test]
     fn accepts_compressed_response_question_matching_query() {
-        let query = dns_query(&[7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0]);
-        let mut response = query[..12].to_vec();
+        let first_name = [7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0];
+        let mut query = vec![0x12, 0x34, 0x01, 0x00, 0, 2, 0, 0, 0, 0, 0, 0];
+        query.extend_from_slice(&first_name);
+        query.extend_from_slice(&[0, 1, 0, 1]);
+        query.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1]);
+
+        let mut response = query.clone();
         response[2] = 0x81;
         response[3] = 0x80;
-        response.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1]);
+        assert!(validate_dns_query(&query).is_ok());
         assert!(validate_dns_response(&query, &response).is_ok());
     }
 }
