@@ -463,7 +463,10 @@ fn parse_dns_questions(packet: &[u8]) -> io::Result<Vec<(Vec<Vec<u8>>, u16, u16)
         return Err(invalid_dns("DNS message is shorter than its header"));
     }
     let count = u16::from_be_bytes([packet[4], packet[5]]) as usize;
-    let mut questions = Vec::with_capacity(count);
+    // A question needs at least a root label plus QTYPE/QCLASS (5 bytes).
+    // Bound allocation by bytes actually present, not the untrusted QDCOUNT.
+    let max_questions = packet.len().saturating_sub(12) / 5;
+    let mut questions = Vec::with_capacity(count.min(max_questions));
     let mut offset = 12usize;
     for _ in 0..count {
         let (labels, consumed) = decode_dns_name(packet, offset)?;
