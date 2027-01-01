@@ -64,7 +64,7 @@ pub struct Config {
     pub odoh_config_hex: Option<Vec<u8>>,
     /// Bootstrap DNS servers used to resolve proxy/target hostnames.
     pub bootstrap: Vec<SocketAddr>,
-    /// Periodic interval to refresh `ObliviousDoHConfigs` from each target.
+    /// Minimum cached-config age before the next DNS query triggers a refresh.
     pub config_refresh: Duration,
     /// Per-operation upstream HTTPS timeout.
     pub timeout: Duration,
