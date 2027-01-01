@@ -349,7 +349,7 @@ impl Config {
         }
         // This daemon is designed to sit behind local dnsmasq. Binding to a
         // LAN/public interface would expose an unauthenticated recursive proxy.
-        if cfg.listen.iter().any(|addr| !addr.ip().is_loopback()) {
+        if cfg.listen.iter().any(|addr| !listener_is_loopback(addr)) {
             return Err(
                 "DNS listeners must bind to loopback addresses only; use dnsmasq for LAN clients"
                     .to_string(),
@@ -409,6 +409,10 @@ fn parse_upstream(raw: &str, target_config_path: &str) -> Result<Upstream, Strin
         proxy_ip: None,
         target_ip: None,
     })
+}
+
+fn listener_is_loopback(addr: &SocketAddr) -> bool {
+    addr.ip().is_loopback()
 }
 
 fn valid_request_path(path: &str) -> bool {
@@ -609,11 +613,11 @@ mod tests {
     fn rejects_non_loopback_dns_listeners() {
         for value in ["0.0.0.0:5300", "192.168.1.1:5300", "[::]:5300"] {
             let addr = value.parse::<SocketAddr>().unwrap();
-            assert!(!addr.ip().is_loopback(), "unexpected loopback: {value}");
+            assert!(!listener_is_loopback(&addr), "unexpected loopback: {value}");
         }
         for value in ["127.0.0.1:5300", "[::1]:5300"] {
             let addr = value.parse::<SocketAddr>().unwrap();
-            assert!(addr.ip().is_loopback(), "expected loopback: {value}");
+            assert!(listener_is_loopback(&addr), "expected loopback: {value}");
         }
     }
 
