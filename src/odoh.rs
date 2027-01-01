@@ -355,7 +355,7 @@ impl UpstreamClient {
         // deadline cancels this future, dropping the lock leaves backoff untouched.
         match self.fetch_remote_config().await {
             Ok(contents) => {
-                *last_failure = None;
+                record_refresh_result(&mut last_failure, true);
                 *guard = Some(CachedConfig {
                     contents: contents.clone(),
                     fetched_at: Instant::now(),
@@ -366,7 +366,7 @@ impl UpstreamClient {
                 Ok(contents)
             }
             Err(e) => {
-                *last_failure = Some(Instant::now());
+                record_refresh_result(&mut last_failure, false);
                 if let Some(entry) = guard.as_ref() {
                     if entry.fetched_at.elapsed() <= stale_config_limit(self.config_refresh) {
                         if self.verbose {
@@ -447,6 +447,14 @@ fn query_deadline_error(deadline: Duration) -> io::Error {
     )
 }
 
+fn record_refresh_result(last_failure: &mut Option<Instant>, succeeded: bool) {
+    if succeeded {
+        *last_failure = None;
+    } else {
+        *last_failure = Some(Instant::now());
+    }
+}
+
 fn stale_config_limit(config_refresh: Duration) -> Duration {
     config_refresh.saturating_mul(2).min(MAX_STALE_CONFIG_AGE)
 }
@@ -506,21 +514,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn successful_config_refresh_does_not_block_immediate_forced_refresh() {
-        // A successful warmup must not create the failure backoff used to
-        // suppress repeated requests when the target is actually unavailable.
-        let mut last_failure = None;
-        last_failure = Some(Instant::now());
-        last_failure = None;
+    fn successful_config_refresh_clears_failure_backoff() {
+        let mut last_failure = Some(Instant::now());
+        record_refresh_result(&mut last_failure, true);
         assert!(last_failure.is_none());
     }
 
     #[test]
-    fn failed_config_refresh_backoff_expires_after_thirty_seconds() {
-        let failed_at = Instant::now();
-        assert!(failed_at.elapsed() < MIN_REFRESH_BACKOFF);
-        assert!(failed_at.elapsed() >= Duration::ZERO);
-        assert_eq!(MIN_REFRESH_BACKOFF, Duration::from_secs(30));
+    fn failed_config_refresh_starts_failure_backoff() {
+        let mut last_failure = None;
+        record_refresh_result(&mut last_failure, false);
+        assert!(last_failure.is_some_and(|at| at.elapsed() < MIN_REFRESH_BACKOFF));
     }
 
     #[tokio::test]
