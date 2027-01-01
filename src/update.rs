@@ -241,12 +241,12 @@ const UPDATE_SIGNING_PUBLIC_KEY: [u8; 32] = [
     0xee, 0x10, 0x32, 0x6e, 0x0e, 0xc2, 0x61, 0xeb,
 ];
 
-fn decode_signature_hex(input: &str) -> Result<[u8; 64], String> {
+fn decode_hex<const N: usize>(input: &str) -> Result<[u8; N], String> {
     let value = input.trim();
-    if value.len() != 128 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err("manifest signature must be exactly 128 hexadecimal characters".to_string());
+    if value.len() != N * 2 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(format!("hex value must be exactly {} characters", N * 2));
     }
-    let mut signature = [0u8; 64];
+    let mut output = [0u8; N];
     for (index, pair) in value.as_bytes().chunks_exact(2).enumerate() {
         let digit = |byte: u8| -> u8 {
             match byte {
@@ -256,19 +256,21 @@ fn decode_signature_hex(input: &str) -> Result<[u8; 64], String> {
                 _ => unreachable!(),
             }
         };
-        signature[index] = (digit(pair[0]) << 4) | digit(pair[1]);
+        output[index] = (digit(pair[0]) << 4) | digit(pair[1]);
     }
-    Ok(signature)
+    Ok(output)
+}
+
+fn verify_ed25519(public_key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> Result<(), String> {
+    aws_lc_rs::signature::UnparsedPublicKey::new(&aws_lc_rs::signature::ED25519, public_key)
+        .verify(message, signature)
+        .map_err(|_| "Ed25519 signature verification failed".to_string())
 }
 
 fn verify_manifest_signature(manifest: &[u8], signature_hex: &str) -> Result<(), String> {
-    let signature = decode_signature_hex(signature_hex)?;
-    aws_lc_rs::signature::UnparsedPublicKey::new(
-        &aws_lc_rs::signature::ED25519,
-        &UPDATE_SIGNING_PUBLIC_KEY,
-    )
-    .verify(manifest, &signature)
-    .map_err(|_| "update manifest Ed25519 signature verification failed".to_string())
+    let signature = decode_hex::<64>(signature_hex)?;
+    verify_ed25519(&UPDATE_SIGNING_PUBLIC_KEY, manifest, &signature)
+        .map_err(|_| "update manifest Ed25519 signature verification failed".to_string())
 }
 
 fn parse_manifest(input: &str, arch: &str) -> Result<Manifest, String> {
@@ -602,9 +604,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn verifies_rfc8032_ed25519_test_vector() {
+        let public_key = decode_hex::<32>(
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        ).unwrap();
+        let signature = decode_hex::<64>(
+            concat!(
+                "e5564300c360ac729086e2cc806e828a",
+                "84877f1eb8e5d974d873e06522490155",
+                "5fb8821590a33bacc61e39701cf9b46b",
+                "d25bf5f0595bbe24655141438e7a100b"
+            ),
+        ).unwrap();
+        assert!(verify_ed25519(&public_key, b"", &signature).is_ok());
+        assert!(verify_ed25519(&public_key, b"tampered", &signature).is_err());
+    }
+
+    #[test]
     fn rejects_malformed_manifest_signatures() {
-        assert!(decode_signature_hex("not-a-signature").is_err());
-        assert!(decode_signature_hex(&"00".repeat(63)).is_err());
+        assert!(decode_hex::<64>("not-a-signature").is_err());
+        assert!(decode_hex::<64>(&"00".repeat(63)).is_err());
         assert!(verify_manifest_signature(b"version=0.1.5", &"00".repeat(64)).is_err());
     }
 
