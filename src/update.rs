@@ -91,14 +91,6 @@ fn update() -> Result<(), String> {
         ));
     }
 
-    let current_hash = sha256_file(&executable)?;
-    if compare_versions(current_version, &manifest.version)? == std::cmp::Ordering::Equal
-        && constant_time_hex_eq(&current_hash, &manifest.sha256)
-    {
-        println!("[odoh-client] already up to date (v{current_version}, {arch})");
-        return Ok(());
-    }
-
     let archive = downloads.path().join(&manifest.asset);
     let download_url = format!(
         "https://github.com/{OWNER}/{REPO}/releases/download/{}/{}",
@@ -124,6 +116,31 @@ fn update() -> Result<(), String> {
     extract_binary(&archive, &archive_member, &new_binary)?;
     validate_elf(&new_binary, arch)?;
     set_executable_permissions(&new_binary)?;
+
+    // The signed manifest digest authenticates the compressed archive, not the
+    // extracted executable. Compare the installed binary with the verified
+    // release binary so an unchanged installation is a true no-op.
+    let installed_hash = sha256_file(&executable)?;
+    let release_binary_hash = sha256_file(&new_binary)?;
+    if installed_binary_matches_release(
+        current_version,
+        &manifest.version,
+        &installed_hash,
+        &release_binary_hash,
+    )? {
+        println!(
+            "[odoh-client] already up to date (v{current_version}, {arch}); no restart needed"
+        );
+        return Ok(());
+    }
+
+    if compare_versions(current_version, &manifest.version)? == std::cmp::Ordering::Equal {
+        println!(
+            "[odoh-client] installed version is v{current_version}, but its binary differs; repairing from the verified release"
+        );
+    } else {
+        println!("[odoh-client] installing v{} ({arch})...", manifest.version);
+    }
 
     let backup = parent.join(".odoh-client.previous");
     if let Ok(metadata) = fs::symlink_metadata(&backup) {
@@ -357,6 +374,18 @@ fn parse_version(version: &str) -> Result<(u64, u64, u64), String> {
 
 fn compare_versions(left: &str, right: &str) -> Result<std::cmp::Ordering, String> {
     Ok(parse_version(left)?.cmp(&parse_version(right)?))
+}
+
+fn installed_binary_matches_release(
+    installed_version: &str,
+    release_version: &str,
+    installed_sha256: &str,
+    release_sha256: &str,
+) -> Result<bool, String> {
+    Ok(
+        compare_versions(installed_version, release_version)? == std::cmp::Ordering::Equal
+            && constant_time_hex_eq(installed_sha256, release_sha256),
+    )
 }
 
 fn fetch_url(url: &str, destination: &Path, max_bytes: u64) -> Result<(), String> {
@@ -665,6 +694,21 @@ mod tests {
             compare_versions("1.0.0", "0.1.5").unwrap(),
             std::cmp::Ordering::Greater
         );
+    }
+
+    #[test]
+    fn updater_skips_restart_only_when_version_and_executable_digest_match() {
+        let digest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        assert!(installed_binary_matches_release("0.1.6", "0.1.6", digest, digest).unwrap());
+        assert!(!installed_binary_matches_release(
+            "0.1.6",
+            "0.1.6",
+            digest,
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        )
+        .unwrap());
+        assert!(!installed_binary_matches_release("0.1.5", "0.1.6", digest, digest).unwrap());
+        assert!(!installed_binary_matches_release("0.1.7", "0.1.6", digest, digest).unwrap());
     }
 
     fn write_test_elf(path: &Path, class: u8, endian: u8, machine: u16) {
