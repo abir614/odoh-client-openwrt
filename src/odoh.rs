@@ -152,7 +152,10 @@ impl OdohClient {
                         Ordering::Relaxed,
                     );
                     if self.verbose {
-                        eprintln!("[odoh] upstream {} exceeded the overall DNS query deadline", u.label);
+                        eprintln!(
+                            "[odoh] upstream {} exceeded the overall DNS query deadline",
+                            u.label
+                        );
                     }
                     return Err(query_deadline_error(self.query_timeout));
                 }
