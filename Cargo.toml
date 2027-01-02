@@ -10,6 +10,8 @@ license = "MIT OR Apache-2.0"
 # MIPS builds use nightly Rust and the OpenWrt cross toolchain.
 default = ["tls-aws-lc-rs"]
 tls-aws-lc-rs = ["rustls/aws_lc_rs", "tokio-rustls/aws_lc_rs"]
+# Isolated, non-production X-Wing HPKE prototype. Never enabled by default.
+pq-xwing-prototype = ["dep:hpke"]
 
 [dependencies]
 # Async runtime (minimal features, single-threaded current_thread flavor for low RAM on routers)
@@ -28,6 +30,9 @@ odoh-rs = "1.0.5"
 
 # CSPRNG (rand_core 0.10, matches hpke 0.14)
 rand = "0.10"
+
+# Experimental HPKE candidate. Keep exact-pinned and opt-in; no production path uses it yet.
+hpke = { version = "=0.15.3", default-features = false, features = ["alloc", "aes", "x25519", "mlkem", "hkdfsha2"], optional = true }
 
 [profile.release]
 opt-level = 3
