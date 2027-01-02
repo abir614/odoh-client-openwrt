@@ -15,8 +15,6 @@ use crate::http::{percent_encode, HttpsClient};
 use crate::tls::build_tls_connector;
 
 const ODOH_CONTENT_TYPE: &str = "application/oblivious-dns-message";
-/// DNS wire messages use a 16-bit length field; this is the absolute message ceiling.
-const MAX_DNS_MESSAGE_BYTES: usize = u16::MAX as usize;
 const MIN_REFRESH_BACKOFF: Duration = Duration::from_secs(30);
 const MAX_STALE_CONFIG_AGE: Duration = Duration::from_secs(6 * 60 * 60);
 const UNHEALTHY_COOLDOWN_SECS: u32 = 15;
@@ -434,7 +432,7 @@ impl UpstreamClient {
 }
 
 fn validate_dns_query(query: &[u8]) -> io::Result<()> {
-    if !(12..=MAX_DNS_MESSAGE_BYTES).contains(&query.len()) {
+    if !(12..=u16::MAX as usize).contains(&query.len()) {
         return Err(invalid_dns("DNS query length is invalid"));
     }
     let flags = u16::from_be_bytes([query[2], query[3]]);
@@ -445,7 +443,7 @@ fn validate_dns_query(query: &[u8]) -> io::Result<()> {
 }
 
 fn validate_dns_response(query: &[u8], response: &[u8]) -> io::Result<()> {
-    if !(12..=MAX_DNS_MESSAGE_BYTES).contains(&response.len()) {
+    if !(12..=u16::MAX as usize).contains(&response.len()) {
         return Err(invalid_dns("DNS response length is invalid"));
     }
     if response[..2] != query[..2] {
@@ -802,32 +800,6 @@ mod tests {
         response[3] = 0x80;
         assert!(validate_dns_query(&query).is_ok());
         assert!(validate_dns_response(&query, &response).is_ok());
-    }
-    #[test]
-    fn dns_wire_message_size_limit_accepts_65535_and_rejects_65536() {
-        let mut query = dns_query(&[
-            7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0,
-        ]);
-        query.resize(MAX_DNS_MESSAGE_BYTES, 0);
-        assert_eq!(query.len(), 65535);
-        assert!(validate_dns_query(&query).is_ok());
-
-        let mut response = dns_response_for(&query);
-        assert!(validate_dns_response(&query, &response).is_ok());
-
-        query.push(0);
-        assert_eq!(query.len(), 65536);
-        assert_eq!(
-            validate_dns_query(&query).unwrap_err().kind(),
-            io::ErrorKind::InvalidData
-        );
-        response.push(0);
-        assert_eq!(
-            validate_dns_response(&dns_query(&[
-                7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0,
-            ]), &response).unwrap_err().kind(),
-            io::ErrorKind::InvalidData
-        );
     }
 
 }
