@@ -155,3 +155,21 @@ References:
 - X-Wing draft-11: https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/11/
 
 **Updated decision:** `rxwing` is a concrete draft-11 candidate worth further review, not an approved production dependency. Do not wire it into the client yet. First evaluate the `rkyber` implementation and its constant-time/security properties, verify the complete draft-11 vector suite, resolve secure RNG injection without weakening the API contract, inspect zeroization and malformed-key behavior, and assess MIPS/OpenWrt build support. The RustCrypto `hpke 0.15.3` X-Wing path remains unsuitable for a draft-11 claim because its transitive `x-wing 0.1.1` implementation targets draft-06. Do not conflate X-Wing draft-11 with the separate generic hybrid construction in `draft-ietf-hpke-pq`, even where registry codepoints overlap in draft text.
+
+
+## Registry and draft re-check — 2027-01-02
+
+The IANA HPKE registry and current IETF drafts were re-checked before any profile-aware production integration:
+
+- IANA currently lists KEM ID `0x647A` as **X-Wing**, with the reference `draft-connolly-cfrg-xwing-kem-06`; its registry page was last updated 2026-11-10. The entry is not currently named MLKEM768-X25519.
+- The current X-Wing specification is `draft-connolly-cfrg-xwing-kem-11`, published 2026-09-23 and expiring 2027-03-27. It remains an individual Internet-Draft, not a published RFC.
+- Separately, `draft-ietf-hpke-pq-05` (published 2026-07-06, expires 2027-01-07) defines `MLKEM768-X25519` using the generic hybrid KEM construction and asks IANA to replace the existing `0x647A` registry entry. That requested change is not reflected in the live IANA registry as of this review.
+- HPKE-PQ-05 Appendix A.5 is specifically **MLKEM768-X25519 + HKDF-SHA256 + ChaCha20Poly1305**. The experimental Rust test currently reproduces its published vector. This is useful evidence for that draft's test profile; it is not by itself evidence that the candidate library implements the latest standalone X-Wing draft-11 KEM semantics, nor that it is suitable for production profile negotiation.
+- The two documents use the same 0x647A codepoint in their respective contexts, but the current registry reference, the pending HPKE-PQ-05 requested replacement, and the latest standalone X-Wing draft must be tracked separately. Do not infer equivalence from the shared codepoint or the matching 1216-byte public-key / 1120-byte encapsulation lengths.
+
+Primary references checked:
+- IANA HPKE registry: https://www.iana.org/assignments/hpke
+- HPKE-PQ-05: https://datatracker.ietf.org/doc/html/draft-ietf-hpke-pq-05 (especially Sections 4 and 8, Appendix A.5)
+- X-Wing draft-11: https://datatracker.ietf.org/doc/html/draft-connolly-cfrg-xwing-kem-11
+
+**Decision:** keep PR #17 strictly experimental and test-only. Do not wire its candidate into the production ODoH profile selector yet. The next cryptographic gate is a direct, byte-for-byte comparison of the pinned candidate against both the exact HPKE-PQ-05 Appendix A.5 vectors and the current X-Wing draft-11 KEM vectors/semantics, followed by a documented decision on which named profile the project intends to support. If the target-side test peer does not implement the exact same named profile and revision, do not proceed to client integration or claim interoperability.
