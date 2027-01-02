@@ -20,7 +20,7 @@ tokio = { version = "1.55", features = ["rt", "net", "time", "signal", "sync", "
 # AWS-LC also provides Ed25519 verification for signed update metadata.
 aws-lc-rs = "1.15"
 
-# TLS (Rustls with its first-party AWS-LC cryptography provider)
+# TLS (Rustls with its first-party AWS-LC provider)
 rustls = { version = "0.23.49", default-features = false, features = ["std", "tls12"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["tls12"] }
 webpki-roots = "1.0"
@@ -32,7 +32,7 @@ odoh-rs = "1.0.5"
 rand = "0.10"
 
 # Experimental HPKE candidate. Keep exact-pinned and opt-in; no production path uses it yet.
-hpke = { version = "=0.15.3", default-features = false, features = ["alloc", "aes", "x25519", "mlkem", "hkdfsha2"], optional = true }
+hpke = { version = "=0.15.3", default-features = false, features = ["alloc", "aes", "chacha", "x25519", "mlkem", "hkdfsha2"], optional = true }
 
 [profile.release]
 opt-level = 3
