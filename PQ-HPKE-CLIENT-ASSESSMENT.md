@@ -214,3 +214,24 @@ Primary evidence:
 - libcrux overview of verification and zeroization limitations: https://docs.rs/crate/libcrux/latest/source/Readme.md
 
 **Updated decision:** libcrux is a stronger primitive-level research candidate for a carefully scoped draft-11 implementation than adopting `rxwing` unchanged, because its ML-KEM API accepts external randomness and has a portable implementation. It is not a drop-in draft-11 X-Wing KEM, is pre-release, and is not verified side-channel resistant. Do not integrate it yet. The next safe experiment is a separate, test-only spike that first proves the libcrux ML-KEM-768 API against the full FIPS 203 known-answer vectors on supported build targets, then implements the exact draft-11 X-Wing combiner with X25519 and validates every official draft-11 vector. Only after that should HPKE trait integration, zeroization review, MIPS/ath79 builds, and resource measurements be considered. Keep the current PR test-only and do not modify the Worker or relays.
+
+
+
+## API-level follow-up: libcrux ML-KEM deterministic interfaces — 2027-01-02
+
+The current docs.rs API/source was inspected beyond the crate overview (libcrux-ml-kem 0.0.13 and libcrux-kem 0.0.12):
+
+- `libcrux_ml_kem::mlkem768::generate_key_pair` accepts a fixed-size `KEY_GENERATION_SEED_SIZE` byte array and returns the typed key pair. `mlkem768::encapsulate` accepts the public key plus a fixed-size `SHARED_SECRET_SIZE` randomness array and returns ciphertext/shared secret. Decapsulation is deterministic. This is a deterministic/external-randomness interface; it does not require the library to silently obtain entropy.
+- The optional PQCP API exposes `crypto_kem_keypair_derand`, `crypto_kem_enc_derand`, and `crypto_kem_dec` with the same deterministic intent. The crate's separate `rand` API accepts a caller-provided `TryCryptoRng` and wipes its locally sampled randomness.
+- The X-Wing draft-11 key expansion calls ML-KEM-768.KeyGen_internal with two 32-byte inputs (d and z), and deterministic encapsulation takes a 32-byte message seed. The libcrux ML-KEM API shape therefore appears promising for implementing the exact primitive operations with externally controlled inputs. However, API shape and matching seed lengths are not proof that its internal seed mapping, key encodings, validation, or output bytes match the draft-11 X-Wing requirements.
+- The libcrux KEM wrapper still advertises `XWingKemDraft06`; do not use that wrapper for a draft-11 claim. The plausible path is to use the standalone ML-KEM-768 primitive plus a separately implemented, reviewed draft-11 X-Wing expansion/combiner and X25519 component, then compare every result against official vectors.
+- The ML-KEM docs say portable Rust is included alongside AVX2 and AArch64 NEON implementations, and build/runtime selection is architecture-dependent. This is encouraging for ath79/MIPS but is not evidence of a successful MIPS build or acceptable AR9344 performance.
+- The ML-KEM docs describe verification of portable/AVX2 arithmetic and generic algorithms; the library also documents secret-independence checking as best-effort, and its broader project warns that compiled executables are not formally verified side-channel resistant. The ML-KEM crate documents zeroization of key objects/intermediates, but caller-owned seed copies and returned shared-secret arrays remain caller responsibilities. The broader best-effort/copy limitations still apply.
+
+Primary evidence:
+- Current ML-KEM API and feature documentation: https://docs.rs/libcrux-ml-kem/latest/libcrux_ml_kem/
+- Current ML-KEM 768 source, including fixed-size deterministic APIs: https://docs.rs/libcrux-ml-kem/latest/src/libcrux_ml_kem/mlkem768.rs.html
+- Current libcrux KEM wrapper's explicit draft-06 X-Wing identifier: https://docs.rs/libcrux-kem/latest/libcrux_kem/
+- X-Wing draft-11 key-generation and deterministic encapsulation requirements: https://datatracker.ietf.org/doc/html/draft-connolly-cfrg-xwing-kem-11
+
+**Refined next experiment:** create a separate, test-only libcrux-backed ML-KEM-768 compatibility test (not a production dependency or HPKE adapter). First verify the ML-KEM primitive against FIPS 203 known-answer vectors and confirm exact 64-byte key-generation and 32-byte encapsulation seed handling. Then implement only the draft-11 X-Wing deterministic key expansion and encapsulation/decapsulation in the test harness, with X25519 and SHAKE256/SHA3-256 supplied by independently reviewed components, and compare the complete draft-11 vectors byte-for-byte. Keep this separate from the existing HPKE-PQ-05 test because that is a distinct hybrid construction/profile. Do not touch the production client path, Worker, public relays, or PR #18. No integration decision is made until vector, security, MIPS build, and target-resource evidence exists.
