@@ -1,0 +1,66 @@
+# PQ-HPKE client feasibility assessment
+
+**Status:** Investigation only; no PQ implementation or production behavior changed.  
+**Assessment date:** 2027-01-02  
+**Base:** Client PR #14 head `43c74dd38278cea78138c0ec332e7c8cbdf8d0a4`.
+
+## Executive conclusion
+
+The client can move toward optional PQ-HPKE while remaining an ODoH-only client and preserving RFC 9230 X25519 interoperability. The current dependency/API path does not provide that capability yet. The next step is a narrow, evidence-led integration assessment around `odoh-rs`, not an in-house replacement of the ODoH protocol.
+
+Do not select a PQ KEM codepoint or wire profile yet. The relevant IETF drafts and IANA registry are in transition and currently need reconciliation.
+
+## Findings from this repository
+
+- `Cargo.toml` pins `odoh-rs = 1.0.5`.
+- The resolved lockfile contains `hpke = 0.14.1`; the current locked HPKE dependency graph includes X25519 support but no ML-KEM dependency.
+- Client ODoH operations in `src/odoh.rs` use the fixed `odoh_rs::encrypt_query`, `decrypt_response`, and `ObliviousDoHConfigContents` API.
+- The client parses the target's `ObliviousDoHConfigs` and uses the selected config; there is currently no explicit profile-selection layer in the application.
+- TLS is a separate layer: `rustls`/ `tokio-rustls` with AWS-LC is used for HTTPS transport. TLS hybrid key exchange must not be conflated with the ODoH HPKE KEM.
+- The default local DNS listener remains `127.0.0.1:5300`; this work must not change it.
+
+## Upstream/library evidence
+
+- The published `odoh-rs 1.0.5` documentation says it implements RFC 9230 using the default suite X25519/HKDF-SHA256/AES-128-GCM and explicitly says it does not provide full crypto agility: https://docs.rs/odoh-rs/1.0.5/odoh_rs/
+- The Rust `hpke` crate 0.15.3 documents ML-KEM and X-Wing implementations behind features, but that does not make the current `odoh-rs` API generic or prove ODoH interoperability: https://docs.rs/hpke/0.15.3/hpke/
+- The `hpke::Kem` trait is compile-time generic rather than a runtime-dispatched KEM interface. A multi-profile ODoH implementation must therefore design explicit safe dispatch around the parsed config, rather than assume a dependency bump alone adds agility: https://docs.rs/hpke/0.15.3/hpke/trait.Kem.html
+
+## Standards and registry gate
+
+As of this assessment:
+
+- `draft-ietf-hpke-pq-05` is an Internet-Draft expiring 2027-01-07. It defines pure ML-KEM and PQ/traditional hybrid HPKE KEMs, but it is not an RFC: https://datatracker.ietf.org/doc/draft-ietf-hpke-pq/
+- The live IANA HPKE registry currently lists KEM ID `0x647A` as X-Wing, referencing the X-Wing draft: https://www.iana.org/assignments/hpke
+- The HPKE-PQ draft's requested IANA updates include reusing `0x647A` for its MLKEM768-X25519 hybrid entry. This conflicts with the registry's current X-Wing entry until the standards/registry process resolves it. Do not hard-code `0x647A` based on one draft or one library.
+- The current `hpke` crate documentation describes X-Wing based on a separate X-Wing draft. Do not assume its X-Wing implementation is wire-compatible with every later PQ-HPKE hybrid construction.
+
+**Decision:** no KEM ID, suite tuple, config serialization, or draft revision is selected by this assessment. Re-check the active draft and IANA registry immediately before implementation.
+
+## Proposed implementation path
+
+1. Preserve `odoh-rs` as the production classical ODoH implementation.
+2. Determine whether upstream `odoh-rs` can accept a narrow generic/profile-aware extension. Prefer an upstream contribution or a small, auditable adapter over maintaining a fork or replacing ODoH.
+3. Prototype the candidate HPKE implementation separately from production ODoH. Require exact agreement with the selected draft's KEM, KDF, AEAD, serialization, key encoding, and official vectors.
+4. Define explicit config parsing/selection: known supported profiles may be selected; unknown or unsupported profiles must be skipped/rejected safely; never reinterpret an unknown profile as X25519.
+5. Keep classical X25519 available for existing targets. PQ is optional and target-config-driven; do not make it mandatory for all targets.
+6. Keep TLS hybrid key exchange as a separate test/feature. It protects HTTPS transport, not the ODoH payload's HPKE layer.
+7. Test the client through unchanged public relays only after a matching target implementation exists. Measure relay request size/content-type/forwarding behavior; no relay modification is assumed.
+8. Benchmark host and AR9344/OpenWrt builds for CPU, memory, binary size, latency, and startup cost before considering deployment.
+
+## Explicit non-goals
+
+- No in-house replacement for RFC 9230 ODoH.
+- No change to default listener port `5300`.
+- No removal or silent replacement of classical X25519.
+- No plaintext DNS fallback.
+- No change to production TLS provider solely to pursue PQ-HPKE.
+- No public-relay modifications, production deployment, or production key changes.
+
+## Evidence and verification status
+
+- Repository source/dependency inspection: completed for the base commit above.
+- Current IETF draft and IANA registry review: completed for 2027-01-02; must be refreshed because the draft is near expiry and registry assignments may change.
+- PQ-HPKE implementation: not started.
+- ODoH PQ interop: not tested.
+- OpenWrt/AR9344 PQ performance: not tested.
+- No production code, configuration, or release artifacts changed.
