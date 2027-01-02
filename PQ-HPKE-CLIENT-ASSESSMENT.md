@@ -173,3 +173,21 @@ Primary references checked:
 - X-Wing draft-11: https://datatracker.ietf.org/doc/html/draft-connolly-cfrg-xwing-kem-11
 
 **Decision:** keep PR #17 strictly experimental and test-only. Do not wire its candidate into the production ODoH profile selector yet. The next cryptographic gate is a direct, byte-for-byte comparison of the pinned candidate against both the exact HPKE-PQ-05 Appendix A.5 vectors and the current X-Wing draft-11 KEM vectors/semantics, followed by a documented decision on which named profile the project intends to support. If the target-side test peer does not implement the exact same named profile and revision, do not proceed to client integration or claim interoperability.
+
+
+## Follow-up review of the draft-11 `rxwing` feature and portability model — 2027-01-02
+
+The published `rxwing 0.1.0-draft11` manifest and the `rkyber 0.2.0` documentation were checked directly to refine the earlier candidate assessment:
+
+- `rxwing` declares `default = []`. Its `portablerandom` feature forwards to `rkyber/portablerandom`; its `zeroize` feature explicitly forwards to both `rkyber/zeroize` and `x25519-dalek/zeroize`. Neither is enabled by default. A future integration must therefore opt into and test both features deliberately rather than assume portability or secret zeroization from the dependency name.
+- `rkyber` documents that its built-in syscall-based randomness is implemented only for x86_64 and AArch64; it identifies `portablerandom` as necessary for other architectures. The project supports ath79/MIPS, so the default `rxwing` feature set is not an acceptable assumed configuration for this client. Confirm the exact resolved feature graph and compile/runtime entropy path for MIPS before considering the candidate.
+- Both `rxwing` and `rkyber` explicitly state that they have never been independently audited. This is a material security limitation, not merely missing paperwork.
+- The published `rxwing` performance figures are from one x86_64 Zen 3 machine. They are not useful estimates for the AR9344 MIPS router; no constrained-target performance claim can be made from them.
+- `rxwing` remains a direct KEM API rather than an HPKE `Kem` implementation with caller-supplied RNG. The integration boundary must preserve the HPKE caller's cryptographic-randomness contract; do not work around the API mismatch by using predictable or ad-hoc entropy.
+
+Primary evidence:
+- `rxwing 0.1.0-draft11` manifest: https://docs.rs/crate/rxwing/0.1.0-draft11/source/Cargo.toml.orig (feature declarations and dependency flags)
+- `rxwing` crate documentation/security warning: https://docs.rs/rxwing/0.1.0-draft11/
+- `rkyber 0.2.0` architecture, feature, and security notes: https://docs.rs/rkyber/0.2.0/rkyber/
+
+**Updated decision:** keep `rxwing` as a research candidate only. Before any adapter or dependency adoption, establish the RNG interface and MIPS entropy implementation, enable and verify zeroization across the complete secret lifecycle, run the complete draft-11 vectors and malformed-input tests, inspect constant-time behavior with specialist review, and measure actual AR9344 resource use. No production integration is approved by this assessment.
