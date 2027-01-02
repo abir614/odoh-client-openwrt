@@ -17,6 +17,7 @@ const MAX_BODY_BYTES: usize = 128 * 1024;
 const MAX_IDLE_CONNS: usize = 2;
 const DNS_CACHE_TTL: Duration = Duration::from_secs(300);
 
+#[derive(Debug)]
 pub struct HttpResponse {
     pub status: u16,
     pub body: Vec<u8>,
