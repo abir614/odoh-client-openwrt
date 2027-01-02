@@ -11,7 +11,7 @@ use hpke::{
     aead::ChaCha20Poly1305,
     kdf::HkdfSha256,
     kem::{Kem as KemTrait, XWingRejectNonContrib},
-    setup_receiver, setup_sender_with_rng, Deserializable, OpModeR, OpModeS, Serializable,
+    setup_sender_with_rng, OpModeS, Serializable,
 };
 use rand::{TryCryptoRng, TryRng};
 
@@ -220,7 +220,7 @@ fn pq_odoh_query_and_response_follow_rfc9230_construction() {
     ))
     .try_into()
     .unwrap();
-    let (target_sk, target_pk) = Kem::derive_keypair(&ikm_r);
+    let (_target_sk, target_pk) = Kem::derive_keypair(&ikm_r);
 
     // ODoHConfigContents = KEM(0x647a), KDF(0x0001), AEAD(0x0003), uint16(pk len), pk.
     let mut config = Vec::new();
