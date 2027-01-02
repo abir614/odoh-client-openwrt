@@ -135,9 +135,10 @@ mod tests {
         "002c000100280020000100010020bbd80565312cff62c44020a60c511711a6754425d5f42be1de3bca6b9bb3c50f";
 
     fn decode_hex(input: &str) -> Vec<u8> {
+        assert_eq!(input.len() % 2, 0, "hex fixture must have an even length");
         input
             .as_bytes()
-            .chunks_exact(2)
+            .chunks(2)
             .map(|pair| {
                 let digit = |b: u8| match b {
                     b'0'..=b'9' => b - b'0',
