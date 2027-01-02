@@ -7,6 +7,8 @@ mod odoh;
 mod odoh_profile;
 #[cfg(all(test, feature = "pq-xwing-prototype"))]
 mod pq_xwing;
+#[cfg(all(test, feature = "pq-xwing-prototype"))]
+mod pq_odoh;
 mod server;
 mod tls;
 mod update;
