@@ -64,3 +64,20 @@ As of this assessment:
 - ODoH PQ interop: not tested.
 - OpenWrt/AR9344 PQ performance: not tested.
 - No production code, configuration, or release artifacts changed.
+
+
+## Additional API-level finding
+
+The public `odoh-rs 1.0.5` API confirms that this is more than a missing Cargo feature:
+
+- `ObliviousDoHConfigContents` has private fields and exposes no public profile-generic HPKE context.
+- `encrypt_query` accepts that opaque config type and returns the library's fixed ODoH message/secret types.
+- `ObliviousDoHKeyPair::private()` is explicitly typed as the private key for `X25519HkdfSha256`, even though `from_parameters` accepts numeric suite parameters.
+- Therefore, merely upgrading the transitive `hpke` crate or enabling an ML-KEM feature cannot make the current `odoh-rs` client API PQ-capable.
+
+API references:
+- https://docs.rs/odoh-rs/1.0.5/odoh_rs/struct.ObliviousDoHConfigContents.html
+- https://docs.rs/odoh-rs/1.0.5/odoh_rs/fn.encrypt_query.html
+- https://docs.rs/odoh-rs/1.0.5/odoh_rs/struct.ObliviousDoHKeyPair.html
+
+**Updated integration assessment:** the preferred route is an upstream `odoh-rs` extension that makes the HPKE profile explicit/generic while retaining its RFC 9230 framing and message handling. If upstream work is not feasible, evaluate a narrowly scoped, auditable adapter around the existing library's protocol serialization—not a wholesale ODoH rewrite. Any such adapter must be reviewed against RFC 9230 and official vectors.
