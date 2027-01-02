@@ -72,7 +72,7 @@ jobs:
         working-directory: tests/xwing-circl
         run: go mod tidy
 
-      - name: Test independent CIRCL X-Wing HPKE vector
+      - name: Test independent CIRCL X-Wing KEM vector
         working-directory: tests/xwing-circl
         run: go test -mod=readonly -v ./...
 
