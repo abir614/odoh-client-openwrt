@@ -191,3 +191,26 @@ Primary evidence:
 - `rkyber 0.2.0` architecture, feature, and security notes: https://docs.rs/rkyber/0.2.0/rkyber/
 
 **Updated decision:** keep `rxwing` as a research candidate only. Before any adapter or dependency adoption, establish the RNG interface and MIPS entropy implementation, enable and verify zeroization across the complete secret lifecycle, run the complete draft-11 vectors and malformed-input tests, inspect constant-time behavior with specialist review, and measure actual AR9344 resource use. No production integration is approved by this assessment.
+
+
+
+## Follow-up evaluation of the libcrux alternative — 2027-01-02
+
+A further candidate review examined Cryspen's libcrux rather than assuming that its higher-assurance positioning makes it a drop-in X-Wing replacement.
+
+Verified from the current project and crate documentation:
+
+- The current `libcrux-kem` API lists `XWingKemDraft06`, not the current standalone X-Wing draft-11 construction. It therefore cannot be adopted as a draft-11-compatible X-Wing implementation without a revision-specific compatibility proof or a separately implemented construction.
+- The `libcrux-ml-kem` crate implements FIPS 203 ML-KEM-512/768/1024 and documents a portable Rust implementation, with AVX2 and AArch64 NEON optimizations. Other architectures use the portable path, making it a more plausible primitive-level candidate for MIPS investigation than an implementation whose documented RNG backend is limited to x86_64/AArch64.
+- Its core ML-KEM APIs accept externally supplied fixed-size randomness for key generation and encapsulation. That is useful for preserving an HPKE caller-controlled RNG boundary, but an adapter must still map the HPKE RNG to the exact standardized seed sizes and preserve the exact X-Wing draft-11 derivation and combiner semantics.
+- The project describes portions of libcrux as formally verified for runtime safety and functional correctness, but explicitly says the crates are pre-release (<0.1) and recommends contacting maintainers before production use. The verification claims are per-component/API and must not be generalized to the complete hybrid construction.
+- The libcrux documentation says generated executables are not verified to be side-channel resistant. Its zeroization is best-effort and can leave copies due to compiler optimizations or Rust moves. Formal functional verification is therefore not a substitute for constant-time and secret-lifecycle review.
+- The current `libcrux-kem` X-Wing support is explicitly draft-06; do not infer draft-11 support from the generic X-Wing name or from its separate FIPS 203 ML-KEM implementation.
+
+Primary evidence:
+- libcrux project status and verification overview: https://github.com/celabshq/libcrux
+- libcrux-kem supported KEM list: https://docs.rs/libcrux-kem/latest/libcrux_kem/
+- libcrux-ml-kem portable implementation, external-randomness API, and verification notes: https://docs.rs/libcrux-ml-kem/latest/libcrux_ml_kem/
+- libcrux overview of verification and zeroization limitations: https://docs.rs/crate/libcrux/latest/source/Readme.md
+
+**Updated decision:** libcrux is a stronger primitive-level research candidate for a carefully scoped draft-11 implementation than adopting `rxwing` unchanged, because its ML-KEM API accepts external randomness and has a portable implementation. It is not a drop-in draft-11 X-Wing KEM, is pre-release, and is not verified side-channel resistant. Do not integrate it yet. The next safe experiment is a separate, test-only spike that first proves the libcrux ML-KEM-768 API against the full FIPS 203 known-answer vectors on supported build targets, then implements the exact draft-11 X-Wing combiner with X25519 and validates every official draft-11 vector. Only after that should HPKE trait integration, zeroization review, MIPS/ath79 builds, and resource measurements be considered. Keep the current PR test-only and do not modify the Worker or relays.
