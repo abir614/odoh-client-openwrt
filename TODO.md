@@ -23,21 +23,22 @@ this list when work begins or is completed.
 
 ## Post-quantum ODoH — experimental, compatibility-preserving
 
-**Goal:** Keep this application an ODoH-only client that remains interoperable with existing RFC 9230 X25519 targets and public relays, while adding optional PQ-HPKE capability when a mutually compatible profile is available. Public relays are outside this project's control and must not require modification.
+**Goal:** Keep this application an ODoH-only client that preserves RFC 9230 X25519 interoperability and adds an opt-in PQ/T HPKE profile. This phase changes the client only. The currently deployed Worker and all public relays remain untouched.
 
-- [ ] Re-check the current IETF HPKE-PQ specification, IANA HPKE registry, status of relevant drafts/RFCs, and exact serialization/codepoints before selecting a profile; do not implement against an expired or superseded draft mapping.
+- [ ] Re-check the current IETF HPKE-PQ specification, IANA HPKE registry, status of relevant drafts/RFCs, and exact serialization/codepoints before selecting a profile; pin the precise profile revision and suite tuple.
 - [x] Assess published `odoh-rs 1.0.5` and current upstream `master`: both remain fixed to X25519, reject other KEM profiles, and hardcode SHA-256/AES-128-GCM response processing. A dependency bump or feature toggle is insufficient. Evidence: `PQ-HPKE-CLIENT-ASSESSMENT.md`.
-- [ ] Implement a narrowly scoped, profile-aware ODoH crypto core/fork for classical X25519 plus one pinned PQ/T hybrid profile. Preserve RFC 9230 framing, plaintext encoding, AAD, classical interoperability, and the existing HTTP/DNS/TLS layers; retain upstream attribution for reused code.
-- [ ] Define an explicit, versioned profile/capability-selection design for classical X25519 and optional PQ-HPKE. Unknown or unsupported configurations must be handled safely.
-- [ ] Preserve standard RFC 9230 X25519 operation and existing target configuration discovery throughout development; PQ must be additive, never mandatory for existing targets.
-- [ ] Implement PQ-HPKE experimentally only after the profile, client-library path, key/config encoding, and test vectors are pinned and reviewed.
-- [ ] Keep HPKE profile selection independent from TLS cipher/key-exchange configuration; do not treat hybrid TLS as PQ-HPKE.
-- [ ] Verify hybrid TLS negotiation from the client to each relay independently where supported. Do not claim control over or assume hybrid TLS on the relay-to-Worker connection.
-- [ ] Test PQ ODoH through each unchanged public relay actually used, checking request/response forwarding, content type, paths, message sizes, and error handling. Record relay-specific results; do not assume every relay passes a new profile.
-- [ ] Add official profile test vectors, malformed/negative tests, cross-implementation tests, classical regression tests, and end-to-end client → unchanged relay → authorized Worker tests.
-- [ ] Define downgrade policy explicitly: never fall back to plaintext; retain classical ODoH only under an explicit compatibility/selection policy, and make profile failures observable.
+- [ ] Implement a narrowly scoped, profile-aware ODoH crypto core for classical X25519 plus one precisely pinned PQ/T hybrid profile. Preserve RFC 9230 framing, plaintext encoding, AAD, classical interoperability, and existing HTTP/DNS/TLS layers; retain upstream attribution for reused code.
+- [ ] Implement strict ODoH config parsing and profile dispatch. Select only explicitly supported profiles; reject unknown/malformed configurations without silently reinterpreting or downgrading them.
+- [ ] Preserve standard RFC 9230 X25519 operation and existing target configuration discovery. PQ remains additive, experimental, and opt-in.
+- [ ] Verify the PQ/T KEM and HPKE implementation against the exact pinned specification's official vectors, including key serialization, encapsulation/decapsulation, exporter output, and negative cases.
+- [ ] Verify ODoH-specific PQ/T construction with deterministic client-side tests and an independently implemented compatible test target. These tests establish client crypto correctness only; they do not establish compatibility with the currently deployed Worker.
+- [ ] Run classical RFC 9230 regression vectors and verify classical end-to-end operation against the existing, unchanged Worker through the unchanged relay path.
+- [ ] Keep HPKE profile selection independent from TLS cipher/key-exchange configuration; test hybrid TLS separately and do not treat it as PQ-HPKE.
+- [ ] Define downgrade policy explicitly: never fall back to plaintext; classical ODoH remains available only through explicit supported-config selection; profile failures must be observable.
 - [ ] Measure CPU, memory, latency, binary-size, and startup impact on the AR9344/OpenWrt target before considering PQ support production-ready.
-- [ ] Keep PQ support experimental and disabled or opt-in until interoperability, security review, and constrained-device acceptance criteria pass.
+- [ ] Keep PQ support experimental and disabled/opt-in until vectors, cross-implementation tests, security review, and constrained-device acceptance criteria pass.
+
+**Phase boundary:** Do not modify or deploy the Worker in this phase. PQ interoperability with the deployed classical-only Worker is not a client-phase pass criterion and must not be reported as passing. Worker-side PQ support is a subsequent phase, starting only after the client implementation and its independent PQ verification are complete and the user authorizes that phase.
 
 ## Linux portability and service architecture
 
