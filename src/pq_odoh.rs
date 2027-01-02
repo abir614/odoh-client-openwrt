@@ -200,7 +200,9 @@ fn response_open(key: &[u8], nonce: &[u8], aad: &[u8], ciphertext: &[u8]) -> io:
     let unbound = aead::UnboundKey::new(&aead::CHACHA20_POLY1305, key)
         .map_err(|_| invalid("invalid response AEAD key"))?;
     let key = aead::LessSafeKey::new(unbound);
-    let nonce: [u8; AEAD_NONCE_LEN] = nonce.try_into().map_err(|_| invalid("invalid response nonce"))?;
+    let nonce: [u8; AEAD_NONCE_LEN] = nonce
+        .try_into()
+        .map_err(|_| invalid("invalid response nonce"))?;
     let mut in_out = ciphertext.to_vec();
     let plaintext = key
         .open_in_place(
@@ -257,7 +259,10 @@ fn pq_odoh_query_and_response_follow_rfc9230_construction() {
     encode_vec16(&encrypted_message, &mut query_wire).unwrap();
 
     // The independent Go target parses the RFC 9230 query and creates its response.
-    let resp_nonce = [0x5au8; RESPONSE_NONCE_LEN];
+    let mut resp_nonce = [0u8; RESPONSE_NONCE_LEN];
+    rand::rng()
+        .try_fill_bytes(&mut resp_nonce)
+        .expect("generate fresh ODoH response nonce");
     let dns_response = hex("123481800001000000000000076578616d706c6503636f6d0000010001");
     let peer_input = format!(
         "config={}\nkey_id={}\nrequest_wire={}\nresp_nonce={}\ndns_response={}\n",
@@ -304,8 +309,14 @@ fn pq_odoh_rejects_bad_padding_and_authenticated_response_tampering() {
     assert!(decode_plaintext(&trailing).is_err());
 
     let key = [0x11u8; AEAD_KEY_LEN];
-    let nonce = [0x22u8; AEAD_NONCE_LEN];
-    let aad = response_aad(&[0x33; RESPONSE_NONCE_LEN]).unwrap();
+    let mut rng = rand::rng();
+    let mut nonce = [0u8; AEAD_NONCE_LEN];
+    rng.try_fill_bytes(&mut nonce)
+        .expect("generate fresh test AEAD nonce");
+    let mut response_nonce = [0u8; RESPONSE_NONCE_LEN];
+    rng.try_fill_bytes(&mut response_nonce)
+        .expect("generate fresh test ODoH response nonce");
+    let aad = response_aad(&response_nonce).unwrap();
     let ciphertext = response_seal(&key, &nonce, &aad, b"response").unwrap();
     let mut changed_aad = aad.clone();
     changed_aad[0] ^= 1;
@@ -330,9 +341,7 @@ fn run_go_odoh_target(input: &str) -> String {
         .expect("Go target stdin")
         .write_all(input.as_bytes())
         .expect("write ODoH request to Go target");
-    let output = child
-        .wait_with_output()
-        .expect("wait for Go ODoH target");
+    let output = child.wait_with_output().expect("wait for Go ODoH target");
     assert!(
         output.status.success(),
         "Go ODoH target failed: {}",
