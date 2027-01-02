@@ -28,7 +28,7 @@ webpki-roots = "1.0"
 # ODoH protocol (RFC 9230)
 odoh-rs = "1.0.5"
 
-# CSPRNG (rand_core 0.10, matches hpke 0.14)
+# CSPRNG (rand 0.10 uses rand_core 0.10, matching the HPKE prototype)
 rand = "0.10"
 
 # Experimental HPKE candidate. Keep exact-pinned and opt-in; no production path uses it yet.
