@@ -59,14 +59,17 @@ jobs:
       - name: Test AWS-LC TLS backend
         run: cargo test --locked --all-targets
 
-      - name: Test experimental X-Wing HPKE prototype
-        run: cargo test --locked --all-targets --features pq-xwing-prototype
-
-      - name: Install Go for independent CIRCL interoperability test
+      - name: Install Go for independent HPKE interoperability tests
         uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00 # v6.0.0
         with:
           go-version: '1.26.0'
           cache: false
+
+      - name: Test experimental X-Wing HPKE prototype
+        run: cargo test --locked --all-targets --features pq-xwing-prototype
+
+      - name: Test bidirectional HPKE interoperability with Go standard library
+        run: cargo test --locked --all-targets --features pq-xwing-prototype xwing_hpke_interoperates_both_directions_with_go_stdlib
 
       - name: Resolve independent CIRCL test dependencies
         working-directory: tests/xwing-circl
