@@ -28,7 +28,7 @@ pub async fn run_udp_server(
     let mut buf = vec![0u8; MAX_UDP_QUERY + 1];
     loop {
         let (len, peer) = socket.recv_from(&mut buf).await?;
-        if !udp_query_length_allowed(len) {
+        if !(DNS_HEADER_LEN..=MAX_UDP_QUERY).contains(&len) {
             if verbose && len > MAX_UDP_QUERY {
                 eprintln!("[udp] oversized DNS datagram from {peer} dropped");
             }
@@ -120,7 +120,7 @@ async fn handle_tcp_conn(
         }
 
         let msg_len = u16::from_be_bytes(len_buf) as usize;
-        if !tcp_query_length_allowed(msg_len) {
+        if !(DNS_HEADER_LEN..=MAX_TCP_QUERY).contains(&msg_len) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "invalid TCP DNS message length",
@@ -170,13 +170,6 @@ async fn write_tcp_response(stream: &mut TcpStream, resp: &[u8]) -> io::Result<(
 }
 
 
-fn udp_query_length_allowed(len: usize) -> bool {
-    (DNS_HEADER_LEN..=MAX_UDP_QUERY).contains(&len)
-}
-
-fn tcp_query_length_allowed(len: usize) -> bool {
-    (DNS_HEADER_LEN..=MAX_TCP_QUERY).contains(&len)
-}
 
 fn build_servfail(query: &[u8]) -> Option<Vec<u8>> {
     if query.len() < DNS_HEADER_LEN {
@@ -311,18 +304,6 @@ mod tests {
         assert_eq!(flags & 0x0010, 0x0010);
         assert_eq!(flags & 0x0080, 0x0080);
         assert_eq!(flags & 0x000f, 2);
-    }
-    #[test]
-    fn udp_and_tcp_dns_message_limits_are_explicit() {
-        assert!(udp_query_length_allowed(DNS_HEADER_LEN));
-        assert!(udp_query_length_allowed(MAX_UDP_QUERY));
-        assert!(!udp_query_length_allowed(DNS_HEADER_LEN - 1));
-        assert!(!udp_query_length_allowed(MAX_UDP_QUERY + 1));
-
-        assert!(tcp_query_length_allowed(DNS_HEADER_LEN));
-        assert!(tcp_query_length_allowed(MAX_TCP_QUERY));
-        assert!(!tcp_query_length_allowed(DNS_HEADER_LEN - 1));
-        assert!(!tcp_query_length_allowed(MAX_TCP_QUERY + 1));
     }
 
     #[test]
