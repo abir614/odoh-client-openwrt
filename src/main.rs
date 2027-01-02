@@ -4,6 +4,7 @@ mod bootstrap;
 mod config;
 mod http;
 mod odoh;
+mod odoh_profile;
 mod server;
 mod tls;
 mod update;
