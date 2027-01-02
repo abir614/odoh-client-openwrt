@@ -6,9 +6,9 @@
 
 ## Executive conclusion
 
-The client can move toward optional PQ-HPKE while remaining an ODoH-only client and preserving RFC 9230 X25519 interoperability. The current dependency/API path does not provide that capability yet. The next step is a narrow, evidence-led integration assessment around `odoh-rs`, not an in-house replacement of the ODoH protocol.
+The client can move toward optional PQ-HPKE while remaining an ODoH-only client and preserving RFC 9230 X25519 interoperability. The current odoh-rs dependency/API path does not provide that capability. The required path is a narrowly scoped, profile-aware ODoH crypto-layer rewrite or maintained fork, while preserving RFC 9230 wire framing and classical interoperability.
 
-Do not select a PQ KEM codepoint or wire profile yet. The relevant IETF drafts and IANA registry are in transition and currently need reconciliation.
+Do not select a PQ profile solely from a draft codepoint. The current IANA registry identifies 0x647A as X-Wing, while draft-ietf-hpke-pq-05 requests a corresponding MLKEM768-X25519 registration update. The selected implementation must pin the exact X-Wing/concrete-hybrid specification and HPKE suite tuple, then pass official vectors.
 
 ## Findings from this repository
 
@@ -81,3 +81,43 @@ API references:
 - https://docs.rs/odoh-rs/1.0.5/odoh_rs/struct.ObliviousDoHKeyPair.html
 
 **Updated integration assessment:** the preferred route is an upstream `odoh-rs` extension that makes the HPKE profile explicit/generic while retaining its RFC 9230 framing and message handling. If upstream work is not feasible, evaluate a narrowly scoped, auditable adapter around the existing library's protocol serialization—not a wholesale ODoH rewrite. Any such adapter must be reviewed against RFC 9230 and official vectors.
+
+
+## Verified current-upstream assessment — 2027-01-02
+
+The current cloudflare/odoh-rs upstream master was inspected in addition to the published 1.0.5 crate. This matters because upstream has updated its HPKE dependency since the published crate:
+
+- Upstream master Cargo.toml depends on hpke 0.15 but enables only getrandom, alloc, x25519, and aes; it does not enable the ML-KEM feature.
+- Upstream src/lib.rs still documents only the default RFC 9230 suite (X25519 / HKDF-SHA256 / AES-128-GCM) and explicitly says it does not provide full crypto agility.
+- Upstream src/protocol.rs hardcodes type Kem = X25519HkdfSha256, type Kdf = HkdfSha256, type Aead = AesGcm128, plus fixed KEM/KDF/AEAD IDs.
+- ObliviousDoHConfigContents::deserialize rejects any suite IDs other than those constants and requires a 32-byte public key.
+- ObliviousDoHKeyPair stores the private key type associated with that single KEM. encrypt_query uses that fixed KEM/KDF/AEAD.
+- ODoH response processing also hardcodes Sha256 and Aes128Gcm; it is not enough to change only HPKE encapsulation.
+- The existing ODoH framing and message/plaintext serialization are useful, but the config model, profile selection, HPKE setup/export, and suite-dependent response derivation need to become profile-aware.
+
+Upstream source inspected:
+- https://github.com/cloudflare/odoh-rs/blob/master/Cargo.toml
+- https://github.com/cloudflare/odoh-rs/blob/master/src/lib.rs
+- https://github.com/cloudflare/odoh-rs/blob/master/src/protocol.rs
+
+**Conclusion:** the existing odoh-rs library, including current upstream master, does not meet the PQ-HPKE requirement. A dependency bump or feature toggle is insufficient. The implementation should move to a small in-repository odoh-rs-derived/forked core (with upstream BSD-2-Clause attribution) or an equivalent dedicated ODoH module. Preserve its RFC 9230 message framing, plaintext encoding, AAD construction, and classical test vectors; replace the hardcoded crypto/config path with explicit, strict suite dispatch. Avoid rewriting the unrelated HTTP transport, DNS validation, local listener, or TLS layers.
+
+## Profile selection gate
+
+- The live IANA HPKE registry currently lists 0x647A as X-Wing, with a reference to the X-Wing specification.
+- draft-ietf-hpke-pq-05 (expires 2027-01-07) requests updating that registry entry to MLKEM768-X25519 at the same codepoint.
+- X-Wing is itself a concrete ML-KEM-768 + X25519 hybrid construction, but the implementation must pin the precise revision/definition and prove byte-for-byte agreement with the official vectors. Do not treat similar names or matching key/ciphertext lengths as proof of algorithm equivalence.
+- The Rust hpke 0.15.3 crate documents X-Wing and ML-KEM support, but its compile-time-generic API requires explicit dispatch. The actual selected feature set and suite combination must be compiled and tested before adoption.
+- For the first interoperable experiment, prefer a single, explicitly named hybrid profile and keep classical X25519 as a separate supported profile. Do not claim arbitrary HPKE agility until each supported KEM/KDF/AEAD combination has tests.
+- The ODoH target/Worker must advertise the exact same config profile and use matching key generation, key encoding, HPKE setup/export, response derivation, and message framing. No relay changes are assumed or permitted.
+
+## Implementation decision and guardrails
+
+1. Do not wait for an upstream odoh-rs release: its current API and source are structurally fixed to X25519.
+2. Build the smallest maintainable profile-aware ODoH core needed by this client, reusing reviewed upstream serialization/framing code where practical and preserving BSD-2-Clause attribution for copied code.
+3. Initially support only the existing classical RFC 9230 suite and one precisely pinned PQ/T hybrid profile. Reject unknown profiles; never silently reinterpret or downgrade them.
+4. Keep the PQ path experimental/opt-in. Preserve the current classical path and listener port 5300.
+5. Do not change the Worker in this phase. The Worker work begins only after the client profile, vectors, and wire format are established.
+6. Required evidence before marking implementation complete: official HPKE vectors, RFC 9230 classical regression vectors, negative/malformed config and message tests, client/target cross-implementation tests, and builds for supported host/OpenWrt targets. No production readiness claim before unchanged-relay end-to-end tests and AR9344 resource measurements.
+
+**Current implementation status:** source implementation has not yet begun. This assessment is a verified feasibility decision, not an implementation or interoperability success.
