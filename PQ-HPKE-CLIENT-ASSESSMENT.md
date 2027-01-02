@@ -15,7 +15,7 @@ Do not select a PQ profile solely from a draft codepoint. The current IANA regis
 - `Cargo.toml` pins `odoh-rs = 1.0.5`.
 - The resolved lockfile contains `hpke = 0.14.1`; the current locked HPKE dependency graph includes X25519 support but no ML-KEM dependency.
 - Client ODoH operations in `src/odoh.rs` use the fixed `odoh_rs::encrypt_query`, `decrypt_response`, and `ObliviousDoHConfigContents` API.
-- The client parses the target's `ObliviousDoHConfigs` and uses the selected config; there is currently no explicit profile-selection layer in the application.
+- `src/odoh_profile.rs` now parses `ObliviousDoHConfigs` independently of `odoh-rs` and performs explicit supported-profile selection. Static and cached config state stores the selected profile plus raw contents, and query handling dispatches on that profile. Only classical RFC 9230 X25519 is currently implemented; PQ profiles remain unsupported and are skipped.
 - TLS is a separate layer: `rustls`/ `tokio-rustls` with AWS-LC is used for HTTPS transport. TLS hybrid key exchange must not be conflated with the ODoH HPKE KEM.
 - The default local DNS listener remains `127.0.0.1:5300`; this work must not change it.
 
@@ -120,7 +120,7 @@ Upstream source inspected:
 5. Do not change the Worker in this phase. The Worker work begins only after the client profile, vectors, and wire format are established.
 6. Required evidence before marking implementation complete: official HPKE vectors, RFC 9230 classical regression vectors, negative/malformed config and message tests, client/target cross-implementation tests, and builds for supported host/OpenWrt targets. No production readiness claim before unchanged-relay end-to-end tests and AR9344 resource measurements.
 
-**Current implementation status:** source implementation has not yet begun. This assessment is a verified feasibility decision, not an implementation or interoperability success.
+**Current implementation status:** the initial client-side profile/configuration refactor is in progress on `pq-hpke-client-spike` and draft PR #15. Strict config parsing, classical-profile selection, profile-independent config caching, and explicit query dispatch are implemented in source, but CI validation is still pending. No PQ KEM/HPKE implementation has been added, and no PQ interoperability or production-readiness claim is made.
 
 
 ## Candidate HPKE implementation security gate
