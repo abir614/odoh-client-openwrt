@@ -79,8 +79,9 @@ impl hkdf::KeyType for OutputLen {
 }
 
 fn expand(prk: &hkdf::Prk, label: &[u8], len: usize) -> io::Result<Vec<u8>> {
+    let info = [label];
     let okm = prk
-        .expand(&[label], OutputLen(len))
+        .expand(&info, OutputLen(len))
         .map_err(|_| invalid("HKDF-Expand failed"))?;
     let mut out = vec![0; len];
     okm.fill(&mut out)
@@ -254,7 +255,7 @@ fn pq_odoh_query_and_response_follow_rfc9230_construction() {
     // RFC 9230 query message: type=0x01, key_id<0..2^16-1>, encrypted_message<...>.
     let mut query_wire = vec![0x01];
     encode_vec16(&key_id, &mut query_wire).unwrap();
-    let mut encrypted_message = enc.to_bytes();
+    let mut encrypted_message = enc.to_bytes().to_vec();
     encrypted_message.extend_from_slice(&ciphertext);
     encode_vec16(&encrypted_message, &mut query_wire).unwrap();
 
