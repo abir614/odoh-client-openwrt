@@ -4,7 +4,11 @@
 //! the ODoH-specific key ID, query framing/AAD, exporter-based response keys,
 //! response nonce/AAD, and strict zero-padding checks independently of odoh-rs.
 
-use std::{convert::Infallible, io::{self, Write}, process::{Command, Stdio}};
+use std::{
+    convert::Infallible,
+    io::{self, Write},
+    process::{Command, Stdio},
+};
 
 use aws_lc_rs::{aead, hkdf};
 use hpke::{
@@ -320,16 +324,26 @@ fn run_go_odoh_target(input: &str) -> String {
         .stderr(Stdio::piped())
         .spawn()
         .expect("Go 1.26+ must be installed for the independent ODoH target");
-    child.stdin.take().expect("Go target stdin")
-        .write_all(input.as_bytes()).expect("write ODoH request to Go target");
-    let output = child.wait_with_output().expect("wait for Go ODoH target");
-    assert!(output.status.success(), "Go ODoH target failed: {}",
-        String::from_utf8_lossy(&output.stderr));
+    child
+        .stdin
+        .take()
+        .expect("Go target stdin")
+        .write_all(input.as_bytes())
+        .expect("write ODoH request to Go target");
+    let output = child
+        .wait_with_output()
+        .expect("wait for Go ODoH target");
+    assert!(
+        output.status.success(),
+        "Go ODoH target failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     String::from_utf8(output.stdout).expect("Go target output must be UTF-8")
 }
 
 fn parse_peer_hex(output: &str, key: &str) -> Vec<u8> {
-    let value = output.lines()
+    let value = output
+        .lines()
         .find_map(|line| line.strip_prefix(&format!("{key}=")))
         .unwrap_or_else(|| panic!("Go ODoH target omitted {key}"));
     hex(value)
