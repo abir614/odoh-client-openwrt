@@ -601,26 +601,25 @@ fn block_pad_len(dns_len: usize, block: usize) -> usize {
 }
 
 fn parse_odoh_config(bytes: &[u8]) -> io::Result<ObliviousDoHConfigContents> {
-    let mut slice = bytes;
-    let configs: ObliviousDoHConfigs = parse(&mut slice).map_err(|e| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("invalid ObliviousDoHConfigs: {e}"),
-        )
-    })?;
-    if !slice.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "ObliviousDoHConfigs contains trailing bytes",
-        ));
+    let selected = crate::odoh_profile::select_config(bytes)?;
+    match selected.profile {
+        crate::odoh_profile::CryptoProfile::X25519HkdfSha256Aes128Gcm => {
+            let mut contents = selected.contents.as_slice();
+            let config: ObliviousDoHConfigContents = parse(&mut contents).map_err(|e| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("invalid RFC 9230 X25519 config contents: {e}"),
+                )
+            })?;
+            if !contents.is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "RFC 9230 X25519 config contents contain trailing bytes",
+                ));
+            }
+            Ok(config)
+        }
     }
-
-    configs.into_iter().next().map(Into::into).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            "ObliviousDoHConfigs contained no supported config",
-        )
-    })
 }
 
 enum QueryError {
