@@ -801,4 +801,5 @@ mod tests {
         assert!(validate_dns_query(&query).is_ok());
         assert!(validate_dns_response(&query, &response).is_ok());
     }
+
 }

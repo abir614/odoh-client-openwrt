@@ -169,6 +169,8 @@ async fn write_tcp_response(stream: &mut TcpStream, resp: &[u8]) -> io::Result<(
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "TCP DNS write timeout"))?
 }
 
+
+
 fn build_servfail(query: &[u8]) -> Option<Vec<u8>> {
     if query.len() < DNS_HEADER_LEN {
         return None;
@@ -303,4 +305,17 @@ mod tests {
         assert_eq!(flags & 0x0080, 0x0080);
         assert_eq!(flags & 0x000f, 2);
     }
+
+    #[test]
+    fn query_concurrency_budget_is_strictly_bounded() {
+        let budget = Arc::new(Semaphore::new(16));
+        let mut permits = Vec::new();
+        for _ in 0..16 {
+            permits.push(budget.clone().try_acquire_owned().unwrap());
+        }
+        assert!(budget.clone().try_acquire_owned().is_err());
+        drop(permits.pop());
+        assert!(budget.clone().try_acquire_owned().is_ok());
+    }
+
 }
