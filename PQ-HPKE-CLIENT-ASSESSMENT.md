@@ -133,3 +133,25 @@ A candidate Rust implementation exists, but it is not yet approved for productio
 - The current X-Wing draft and registry assignment remain drafts/registry references, not a published RFC. This is acceptable for an opt-in experiment only, not a claim of finalized or independently audited PQ security.
 
 **Implementation rule:** use the candidate only in an isolated experimental branch until it passes the current draft-11 KEM vectors, HPKE vectors for the exact KDF/AEAD suite, ODoH-specific test vectors, negative decapsulation tests, and security review. Do not enable it in a release build by default or label the service production-PQ-ready based solely on a successful round trip.
+
+
+## Additional current-revision X-Wing implementation review — 2027-01-02
+
+A Rust implementation matching X-Wing draft-11 was found after the initial assessment: `rxwing 0.1.0-draft11` (published 2026-10-31). This removes the earlier assumption that the only readily available Rust X-Wing implementation is the RustCrypto `x-wing 0.1.1` draft-06 implementation, but it does **not** yet make the candidate acceptable for this client.
+
+Verified from the published crate source and documentation:
+
+- `rxwing` explicitly claims draft-11 compatibility and includes an optional `rfctest` feature with draft-11 test vectors.
+- It depends on `rkyber` and `x25519-dalek`; this is a separate implementation stack from RustCrypto's `ml-kem` and X-Wing draft-06 crate.
+- The crate explicitly states that it has never been independently audited.
+- Its public `generate_keypair` and `encaps` functions obtain randomness internally through `rkyber::randombytes`. They do not accept the caller-provided RNG required by RustCrypto's `hpke::Kem::encap_with_rng` contract.
+- The deterministic `generate_keypair_derand` and `encaps_derand` helpers exist in its internal source but are not re-exported by the public module. A direct adapter therefore cannot currently pass an HPKE-supplied RNG through to those operations without a maintained fork or upstream API change.
+- The public key is 1216 bytes, the ciphertext is 1120 bytes, and the decapsulation key is 32 bytes, matching the draft-11 X-Wing encodings.
+
+References:
+- Crate metadata and security notice: https://docs.rs/crate/rxwing/0.1.0-draft11
+- Public API and optional draft-11 vector tests: https://docs.rs/crate/rxwing/0.1.0-draft11/source/src/xwing.rs
+- Implementation details, including internal RNG use and deterministic helper visibility: https://docs.rs/crate/rxwing/0.1.0-draft11/source/src/xwing_internal.rs
+- X-Wing draft-11: https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/11/
+
+**Updated decision:** `rxwing` is a concrete draft-11 candidate worth further review, not an approved production dependency. Do not wire it into the client yet. First evaluate the `rkyber` implementation and its constant-time/security properties, verify the complete draft-11 vector suite, resolve secure RNG injection without weakening the API contract, inspect zeroization and malformed-key behavior, and assess MIPS/OpenWrt build support. The RustCrypto `hpke 0.15.3` X-Wing path remains unsuitable for a draft-11 claim because its transitive `x-wing 0.1.1` implementation targets draft-06. Do not conflate X-Wing draft-11 with the separate generic hybrid construction in `draft-ietf-hpke-pq`, even where registry codepoints overlap in draft text.
