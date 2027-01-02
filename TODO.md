@@ -62,7 +62,7 @@ this list when work begins or is completed.
 
 - [ ] Add fuzzing for untrusted DNS messages, HTTP framing/headers/bodies, and configuration parsing.
 - [ ] Expand negative interoperability tests for malformed, truncated, oversized, and unexpected protocol messages.
-- [ ] Verify the complete client–relay–target ODoH flow against the actual deployed Worker. The Worker repository is separately authorized for this project; use its authoritative source and reproducible test evidence.
+- [ ] Verify the complete **classical RFC 9230** client–relay–target ODoH flow against the actual deployed Worker; do not use this as PQ interoperability evidence. PQ Worker interoperability belongs to the later Worker phase.
 - [ ] Add the license text files required by the declared `MIT OR Apache-2.0` licensing. Confirm the copyright holder/attribution before writing the MIT notice; do not invent it.
 - [ ] Generate an SBOM for each release.
 - [ ] Add build provenance and a verifiable link between source revision and release artifacts.
