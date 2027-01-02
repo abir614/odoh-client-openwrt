@@ -300,8 +300,14 @@ fn xwing_hpke_interoperates_both_directions_with_go_stdlib() {
     let go_exporter = parse_go_hex(&go_sender_output, "exporter");
 
     let (recipient_sk, recipient_pk) = Kem::derive_keypair(&ikm_r);
-    assert_eq!(hex_encode(&recipient_sk.to_bytes()), hex_encode(&go_sk_bytes));
-    assert_eq!(hex_encode(&recipient_pk.to_bytes()), hex_encode(&go_pk_bytes));
+    assert_eq!(
+        hex_encode(&recipient_sk.to_bytes()),
+        hex_encode(&go_sk_bytes)
+    );
+    assert_eq!(
+        hex_encode(&recipient_pk.to_bytes()),
+        hex_encode(&go_pk_bytes)
+    );
     assert_eq!(go_pk_bytes.len(), 1216);
 
     let go_enc = <Kem as KemTrait>::EncappedKey::from_bytes(&go_enc).unwrap();
