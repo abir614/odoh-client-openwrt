@@ -13,7 +13,7 @@ use hpke::{
     kem::{Kem as KemTrait, XWingRejectNonContrib},
     setup_receiver, setup_sender_with_rng, Deserializable, OpModeR, OpModeS, Serializable,
 };
-use rand::{CryptoRng, TryRng};
+use rand::{TryCryptoRng, TryRng};
 
 type Kem = XWingRejectNonContrib;
 
@@ -69,7 +69,9 @@ impl TryRng for VectorRng {
     }
 }
 
-impl CryptoRng for VectorRng {}
+// This deterministic fixture exists only to replay a published test vector.
+// It must never be used as a production entropy source.
+impl TryCryptoRng for VectorRng {}
 
 fn decode_hex(value: &str) -> Vec<u8> {
     assert_eq!(value.len() % 2, 0, "hex input must have even length");
