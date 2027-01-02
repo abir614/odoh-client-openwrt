@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use odoh_rs::{
     compose, decrypt_response, encrypt_query, parse, ObliviousDoHConfigContents,
-    ObliviousDoHConfigs, ObliviousDoHMessage, ObliviousDoHMessagePlaintext,
+    ObliviousDoHMessage, ObliviousDoHMessagePlaintext,
 };
 use tokio::sync::{Mutex, RwLock};
 use tokio::time::timeout;
