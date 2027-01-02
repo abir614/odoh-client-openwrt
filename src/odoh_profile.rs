@@ -154,10 +154,7 @@ mod tests {
     fn selects_classical_rfc9230_config_and_preserves_contents() {
         let bytes = decode_hex(CLASSICAL_CONFIG);
         let selected = select_config(&bytes).unwrap();
-        assert_eq!(
-            selected.profile,
-            CryptoProfile::X25519HkdfSha256Aes128Gcm
-        );
+        assert_eq!(selected.profile, CryptoProfile::X25519HkdfSha256Aes128Gcm);
         assert_eq!(selected.contents.len(), 40);
         assert_eq!(&selected.contents[..8], &[0, 32, 0, 1, 0, 1, 0, 32]);
     }
@@ -176,10 +173,7 @@ mod tests {
         list[0..2].copy_from_slice(&payload_len.to_be_bytes());
 
         let selected = select_config(&list).unwrap();
-        assert_eq!(
-            selected.profile,
-            CryptoProfile::X25519HkdfSha256Aes128Gcm
-        );
+        assert_eq!(selected.profile, CryptoProfile::X25519HkdfSha256Aes128Gcm);
         assert_eq!(selected.contents, classical[6..]);
     }
 
