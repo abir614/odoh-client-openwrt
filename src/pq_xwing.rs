@@ -63,3 +63,36 @@ fn xwing_hpke_round_trip_serialization_and_exporter_agreement() {
         .unwrap();
     assert_eq!(sender_export, receiver_export);
 }
+
+#[test]
+fn xwing_hpke_rejects_non_contributory_x25519_component() {
+    let mut rng = rand::rng();
+    let (recipient_sk, recipient_pk) = Kem::gen_keypair_with_rng(&mut rng);
+    let (encapped_key, _) = setup_sender_with_rng::<AesGcm128, HkdfSha256, Kem>(
+        &OpModeS::Base,
+        &recipient_pk,
+        INFO,
+        &mut rng,
+    )
+    .unwrap();
+
+    // X-Wing serializes the ML-KEM ciphertext followed by the 32-byte
+    // X25519 ephemeral public key. An all-zero u-coordinate yields an
+    // all-zero X25519 shared secret, which this strict variant must reject.
+    let mut encapped_bytes = encapped_key.to_bytes();
+    let x25519_offset = encapped_bytes.len() - 32;
+    encapped_bytes[x25519_offset..].fill(0);
+    let malformed_encapped_key =
+        <Kem as KemTrait>::EncappedKey::from_bytes(&encapped_bytes).unwrap();
+
+    assert!(
+        setup_receiver::<AesGcm128, HkdfSha256, Kem>(
+            &OpModeR::Base,
+            &recipient_sk,
+            &malformed_encapped_key,
+            INFO,
+        )
+        .is_err(),
+        "strict X-Wing decapsulation accepted an all-zero X25519 shared secret"
+    );
+}
