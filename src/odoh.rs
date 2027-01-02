@@ -20,7 +20,7 @@ const MAX_STALE_CONFIG_AGE: Duration = Duration::from_secs(6 * 60 * 60);
 const UNHEALTHY_COOLDOWN_SECS: u32 = 15;
 
 struct CachedConfig {
-    contents: ObliviousDoHConfigContents,
+    contents: crate::odoh_profile::SelectedConfig,
     fetched_at: Instant,
     generation: u32,
 }
@@ -31,7 +31,7 @@ struct UpstreamClient {
     target_client: HttpsClient,
     proxy_query_path: String,
     target_config_path: String,
-    static_config: Option<ObliviousDoHConfigContents>,
+    static_config: Option<crate::odoh_profile::SelectedConfig>,
     config_refresh: Duration,
     padding: usize,
     verbose: bool,
@@ -264,8 +264,15 @@ impl UpstreamClient {
     async fn send_odoh_query(
         &self,
         dns_query: &[u8],
-        config_contents: &ObliviousDoHConfigContents,
+        selected_config: &crate::odoh_profile::SelectedConfig,
     ) -> Result<Vec<u8>, QueryError> {
+        let config_contents = match selected_config.profile {
+            crate::odoh_profile::CryptoProfile::X25519HkdfSha256Aes128Gcm => {
+                parse_classical_config(&selected_config.contents).map_err(|e| {
+                    QueryError::Fatal(format!("invalid selected classical ODoH config: {e}"))
+                })?
+            }
+        };
         let pad_len = block_pad_len(dns_query.len(), self.padding);
         let query_plaintext = ObliviousDoHMessagePlaintext::new(dns_query, pad_len);
         let (query_enc, cli_secret) =
@@ -320,7 +327,7 @@ impl UpstreamClient {
         &self,
         force_refresh: bool,
         observed_generation: Option<u32>,
-    ) -> io::Result<(ObliviousDoHConfigContents, u32)> {
+    ) -> io::Result<(crate::odoh_profile::SelectedConfig, u32)> {
         if let Some(static_cfg) = &self.static_config {
             return Ok((static_cfg.clone(), 0));
         }
@@ -401,7 +408,7 @@ impl UpstreamClient {
         }
     }
 
-    async fn fetch_remote_config(&self) -> io::Result<ObliviousDoHConfigContents> {
+    async fn fetch_remote_config(&self) -> io::Result<crate::odoh_profile::SelectedConfig> {
         let resp = self
             .target_client
             .get(&self.target_config_path, "application/octet-stream")
@@ -600,26 +607,27 @@ fn block_pad_len(dns_len: usize, block: usize) -> usize {
     }
 }
 
-fn parse_odoh_config(bytes: &[u8]) -> io::Result<ObliviousDoHConfigContents> {
-    let selected = crate::odoh_profile::select_config(bytes)?;
-    match selected.profile {
-        crate::odoh_profile::CryptoProfile::X25519HkdfSha256Aes128Gcm => {
-            let mut contents = selected.contents.as_slice();
-            let config: ObliviousDoHConfigContents = parse(&mut contents).map_err(|e| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("invalid RFC 9230 X25519 config contents: {e}"),
-                )
-            })?;
-            if !contents.is_empty() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "RFC 9230 X25519 config contents contain trailing bytes",
-                ));
-            }
-            Ok(config)
-        }
+fn parse_odoh_config(bytes: &[u8]) -> io::Result<crate::odoh_profile::SelectedConfig> {
+    crate::odoh_profile::select_config(bytes)
+}
+
+fn parse_classical_config(
+    contents: &[u8],
+) -> io::Result<ObliviousDoHConfigContents> {
+    let mut slice = contents;
+    let config: ObliviousDoHConfigContents = parse(&mut slice).map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid RFC 9230 X25519 config contents: {e}"),
+        )
+    })?;
+    if !slice.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "RFC 9230 X25519 config contents contain trailing bytes",
+        ));
     }
+    Ok(config)
 }
 
 enum QueryError {
