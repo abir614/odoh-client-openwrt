@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::io;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -7,6 +8,7 @@ use odoh_rs::{
     ObliviousDoHConfigs, ObliviousDoHMessage, ObliviousDoHMessagePlaintext,
 };
 use tokio::sync::{Mutex, RwLock};
+use tokio::time::timeout;
 
 use crate::config::{Config, Upstream};
 use crate::http::{percent_encode, HttpsClient};
@@ -20,6 +22,7 @@ const UNHEALTHY_COOLDOWN_SECS: u32 = 15;
 struct CachedConfig {
     contents: ObliviousDoHConfigContents,
     fetched_at: Instant,
+    generation: u32,
 }
 
 struct UpstreamClient {
@@ -33,7 +36,8 @@ struct UpstreamClient {
     padding: usize,
     verbose: bool,
     cached: RwLock<Option<CachedConfig>>,
-    refresh_attempt: Mutex<Option<Instant>>,
+    config_generation: AtomicU32,
+    refresh_failure: Mutex<Option<Instant>>,
     /// Monotonic seconds (relative to `OdohClient::started_at`) until which this upstream is skipped.
     /// Uses `AtomicU32` (not `AtomicU64`) so 32-bit MIPS (`ath79` / `ramips`) compiles cleanly.
     unhealthy_until_secs: AtomicU32,
@@ -43,6 +47,7 @@ pub struct OdohClient {
     upstreams: Vec<UpstreamClient>,
     next_idx: AtomicUsize,
     started_at: Instant,
+    query_timeout: Duration,
     verbose: bool,
 }
 
@@ -79,6 +84,7 @@ impl OdohClient {
             upstreams,
             next_idx: AtomicUsize::new(0),
             started_at: Instant::now(),
+            query_timeout: cfg.query_timeout,
             verbose: cfg.verbose,
         })
     }
@@ -90,7 +96,7 @@ impl OdohClient {
     /// Best-effort warmup of each configured upstream's `ObliviousDoHConfigs`.
     pub async fn warmup(&self) {
         for u in &self.upstreams {
-            match u.get_config(false).await {
+            match u.get_config(false, None).await {
                 Ok(_) => eprintln!("[odoh] ready: {}", u.label),
                 Err(e) => eprintln!(
                     "[odoh] warning: {} initial config fetch failed ({e}); will retry on demand",
@@ -103,6 +109,16 @@ impl OdohClient {
     /// Resolves a wire-format DNS query using round-robin load balancing with automatic failover
     /// across all configured relay+target combinations.
     pub async fn resolve(&self, dns_query: &[u8]) -> io::Result<Vec<u8>> {
+        validate_dns_query(dns_query)?;
+        let deadline = tokio::time::Instant::now() + self.query_timeout;
+        self.resolve_inner(dns_query, deadline).await
+    }
+
+    async fn resolve_inner(
+        &self,
+        dns_query: &[u8],
+        deadline: tokio::time::Instant,
+    ) -> io::Result<Vec<u8>> {
         let count = self.upstreams.len();
         let start = self.next_idx.fetch_add(1, Ordering::Relaxed) % count;
         let now = self.now_secs();
@@ -122,11 +138,33 @@ impl OdohClient {
             let until = u.unhealthy_until_secs.load(Ordering::Relaxed);
             let is_unhealthy = until > now;
 
-            if has_healthy && is_unhealthy {
+            if should_skip_unhealthy_upstream(is_unhealthy, has_healthy) {
                 continue;
             }
 
-            match u.resolve(dns_query).await {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(query_deadline_error(self.query_timeout));
+            }
+
+            let attempt = match with_query_deadline(remaining, u.resolve(dns_query)).await {
+                Ok(result) => result,
+                Err(_) => {
+                    u.unhealthy_until_secs.store(
+                        self.now_secs().saturating_add(UNHEALTHY_COOLDOWN_SECS),
+                        Ordering::Relaxed,
+                    );
+                    if self.verbose {
+                        eprintln!(
+                            "[odoh] upstream {} exceeded the overall DNS query deadline",
+                            u.label
+                        );
+                    }
+                    return Err(query_deadline_error(self.query_timeout));
+                }
+            };
+
+            match attempt {
                 Ok(resp) => {
                     if until != 0 {
                         u.unhealthy_until_secs.store(0, Ordering::Relaxed);
@@ -135,7 +173,7 @@ impl OdohClient {
                 }
                 Err(e) => {
                     u.unhealthy_until_secs.store(
-                        now.saturating_add(UNHEALTHY_COOLDOWN_SECS),
+                        self.now_secs().saturating_add(UNHEALTHY_COOLDOWN_SECS),
                         Ordering::Relaxed,
                     );
                     if self.verbose {
@@ -200,20 +238,21 @@ impl UpstreamClient {
             padding: cfg.padding,
             verbose: cfg.verbose,
             cached: RwLock::new(None),
-            refresh_attempt: Mutex::new(None),
+            config_generation: AtomicU32::new(0),
+            refresh_failure: Mutex::new(None),
             unhealthy_until_secs: AtomicU32::new(0),
         }
     }
 
     async fn resolve(&self, dns_query: &[u8]) -> io::Result<Vec<u8>> {
-        let config_contents = self.get_config(false).await?;
+        let (config_contents, generation) = self.get_config(false, None).await?;
         match self.send_odoh_query(dns_query, &config_contents).await {
             Ok(resp) => Ok(resp),
             Err(QueryError::RefreshNeeded(msg)) if self.static_config.is_none() => {
                 if self.verbose {
                     eprintln!("[odoh] {} {msg}; attempting config refresh", self.label);
                 }
-                let refreshed = self.get_config(true).await?;
+                let (refreshed, _) = self.get_config(true, Some(generation)).await?;
                 self.send_odoh_query(dns_query, &refreshed)
                     .await
                     .map_err(|e| e.into_io())
@@ -277,61 +316,75 @@ impl UpstreamClient {
         Ok(dns_response)
     }
 
-    async fn get_config(&self, force_refresh: bool) -> io::Result<ObliviousDoHConfigContents> {
+    async fn get_config(
+        &self,
+        force_refresh: bool,
+        observed_generation: Option<u32>,
+    ) -> io::Result<(ObliviousDoHConfigContents, u32)> {
         if let Some(static_cfg) = &self.static_config {
-            return Ok(static_cfg.clone());
+            return Ok((static_cfg.clone(), 0));
         }
 
         {
             let guard = self.cached.read().await;
             if let Some(entry) = guard.as_ref() {
                 if !force_refresh && entry.fetched_at.elapsed() < self.config_refresh {
-                    return Ok(entry.contents.clone());
+                    return Ok((entry.contents.clone(), entry.generation));
                 }
             }
         }
 
-        // Serialize refreshes. The retry timer tracks failed/forced refresh attempts,
-        // not the age of the last successful key; this avoids hammering the target
-        // when it is unavailable while still allowing an immediate first forced refresh.
+        // Serialize refreshes. Only failed fetches trigger backoff: a successful warmup
+        // must never suppress an immediate forced refresh after a 401/key rotation.
         let mut guard = self.cached.write().await;
         if let Some(entry) = guard.as_ref() {
             if !force_refresh && entry.fetched_at.elapsed() < self.config_refresh {
-                return Ok(entry.contents.clone());
+                return Ok((entry.contents.clone(), entry.generation));
+            }
+            // If another request refreshed after this query used its key, reuse
+            // that generation instead of serially fetching the same key again.
+            if refresh_was_completed_by_another_request(observed_generation, entry.generation) {
+                return Ok((entry.contents.clone(), entry.generation));
             }
         }
 
+        let mut last_failure = self.refresh_failure.lock().await;
+        if last_failure
+            .as_ref()
+            .is_some_and(|at| at.elapsed() < MIN_REFRESH_BACKOFF)
         {
-            let mut last_attempt = self.refresh_attempt.lock().await;
-            if last_attempt
-                .as_ref()
-                .is_some_and(|at| at.elapsed() < MIN_REFRESH_BACKOFF)
-            {
-                if let Some(entry) = guard.as_ref() {
-                    if entry.fetched_at.elapsed() <= stale_config_limit(self.config_refresh) {
-                        return Ok(entry.contents.clone());
-                    }
+            if let Some(entry) = guard.as_ref() {
+                if entry.fetched_at.elapsed() <= stale_config_limit(self.config_refresh) {
+                    return Ok((entry.contents.clone(), entry.generation));
                 }
-                return Err(io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "ODoH config refresh is in backoff and no usable cached config is available",
-                ));
             }
-            *last_attempt = Some(Instant::now());
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "ODoH config refresh is in backoff and no usable cached config is available",
+            ));
         }
 
+        // Record failures only after the fetch completes. If the enclosing DNS
+        // deadline cancels this future, dropping the lock leaves backoff untouched.
         match self.fetch_remote_config().await {
             Ok(contents) => {
+                record_refresh_result(&mut last_failure, true);
+                let generation = self
+                    .config_generation
+                    .fetch_add(1, Ordering::Relaxed)
+                    .wrapping_add(1);
                 *guard = Some(CachedConfig {
                     contents: contents.clone(),
                     fetched_at: Instant::now(),
+                    generation,
                 });
                 if self.verbose {
                     eprintln!("[odoh] {} fetched fresh ObliviousDoHConfigs", self.label);
                 }
-                Ok(contents)
+                Ok((contents, generation))
             }
             Err(e) => {
+                record_refresh_result(&mut last_failure, false);
                 if let Some(entry) = guard.as_ref() {
                     if entry.fetched_at.elapsed() <= stale_config_limit(self.config_refresh) {
                         if self.verbose {
@@ -340,7 +393,7 @@ impl UpstreamClient {
                                 self.label
                             );
                         }
-                        return Ok(entry.contents.clone());
+                        return Ok((entry.contents.clone(), entry.generation));
                     }
                 }
                 Err(e)
@@ -371,28 +424,162 @@ impl UpstreamClient {
     }
 }
 
+fn validate_dns_query(query: &[u8]) -> io::Result<()> {
+    if !(12..=u16::MAX as usize).contains(&query.len()) {
+        return Err(invalid_dns("DNS query length is invalid"));
+    }
+    let flags = u16::from_be_bytes([query[2], query[3]]);
+    if flags & 0x8000 != 0 {
+        return Err(invalid_dns("DNS query has the response bit set"));
+    }
+    parse_dns_questions(query).map(|_| ())
+}
+
 fn validate_dns_response(query: &[u8], response: &[u8]) -> io::Result<()> {
-    if query.len() < 12 || !(12..=u16::MAX as usize).contains(&response.len()) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "DNS message length is invalid",
-        ));
+    if !(12..=u16::MAX as usize).contains(&response.len()) {
+        return Err(invalid_dns("DNS response length is invalid"));
     }
     if response[..2] != query[..2] {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "DNS transaction ID does not match the query",
-        ));
+        return Err(invalid_dns("DNS transaction ID does not match the query"));
     }
     let query_flags = u16::from_be_bytes([query[2], query[3]]);
     let response_flags = u16::from_be_bytes([response[2], response[3]]);
     if response_flags & 0x8000 == 0 || (response_flags & 0x7800) != (query_flags & 0x7800) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "DNS response QR/opcode flags are invalid",
+        return Err(invalid_dns("DNS response QR/opcode flags are invalid"));
+    }
+    let query_questions = parse_dns_questions(query)?;
+    let response_questions = parse_dns_questions(response)?;
+    if query_questions != response_questions {
+        return Err(invalid_dns(
+            "DNS response question section does not match the query",
         ));
     }
     Ok(())
+}
+
+fn invalid_dns(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+/// Decode and normalize the DNS question section, including RFC 1035 compression pointers.
+/// The returned name labels are ASCII-case-folded because DNS names are case-insensitive.
+type DnsQuestion = (Vec<Vec<u8>>, u16, u16);
+
+fn parse_dns_questions(packet: &[u8]) -> io::Result<Vec<DnsQuestion>> {
+    if packet.len() < 12 {
+        return Err(invalid_dns("DNS message is shorter than its header"));
+    }
+    let count = u16::from_be_bytes([packet[4], packet[5]]) as usize;
+    // A question needs at least a root label plus QTYPE/QCLASS (5 bytes).
+    // Bound allocation by bytes actually present, not the untrusted QDCOUNT.
+    let max_questions = packet.len().saturating_sub(12) / 5;
+    let mut questions = Vec::with_capacity(count.min(max_questions));
+    let mut offset = 12usize;
+    for _ in 0..count {
+        let (labels, consumed) = decode_dns_name(packet, offset)?;
+        offset = consumed;
+        let end = offset
+            .checked_add(4)
+            .ok_or_else(|| invalid_dns("DNS question offset overflow"))?;
+        if end > packet.len() {
+            return Err(invalid_dns("truncated DNS question type/class"));
+        }
+        let qtype = u16::from_be_bytes([packet[offset], packet[offset + 1]]);
+        let qclass = u16::from_be_bytes([packet[offset + 2], packet[offset + 3]]);
+        questions.push((labels, qtype, qclass));
+        offset = end;
+    }
+    Ok(questions)
+}
+
+fn decode_dns_name(packet: &[u8], start: usize) -> io::Result<(Vec<Vec<u8>>, usize)> {
+    let mut labels = Vec::new();
+    let mut position = start;
+    let mut consumed = None;
+    let mut expanded_len = 1usize;
+    let mut jumps = 0usize;
+    loop {
+        let length = *packet
+            .get(position)
+            .ok_or_else(|| invalid_dns("truncated DNS name"))?;
+        if length & 0xc0 == 0xc0 {
+            let second = *packet
+                .get(position + 1)
+                .ok_or_else(|| invalid_dns("truncated DNS compression pointer"))?;
+            let pointer = (((length & 0x3f) as usize) << 8) | second as usize;
+            if pointer >= position || pointer >= packet.len() {
+                return Err(invalid_dns("invalid DNS compression pointer"));
+            }
+            consumed.get_or_insert(position + 2);
+            jumps += 1;
+            if jumps > 128 {
+                return Err(invalid_dns("DNS compression pointer chain is too long"));
+            }
+            position = pointer;
+            continue;
+        }
+        if length & 0xc0 != 0 {
+            return Err(invalid_dns("reserved DNS label type"));
+        }
+        position += 1;
+        if length == 0 {
+            let end = consumed.unwrap_or(position);
+            return Ok((labels, end));
+        }
+        let label_len = length as usize;
+        expanded_len = expanded_len
+            .checked_add(label_len + 1)
+            .ok_or_else(|| invalid_dns("DNS name length overflow"))?;
+        if expanded_len > 255 {
+            return Err(invalid_dns("expanded DNS name exceeds 255 bytes"));
+        }
+        let end = position
+            .checked_add(label_len)
+            .ok_or_else(|| invalid_dns("DNS label offset overflow"))?;
+        let label = packet
+            .get(position..end)
+            .ok_or_else(|| invalid_dns("truncated DNS label"))?;
+        labels.push(label.iter().map(u8::to_ascii_lowercase).collect());
+        position = end;
+    }
+}
+
+async fn with_query_deadline<T>(
+    deadline: Duration,
+    future: impl Future<Output = io::Result<T>>,
+) -> Result<io::Result<T>, tokio::time::error::Elapsed> {
+    timeout(deadline, future).await
+}
+
+fn query_deadline_error(deadline: Duration) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        format!(
+            "DNS query exceeded its overall {} ms deadline",
+            deadline.as_millis()
+        ),
+    )
+}
+
+/// Skip an upstream in cooldown only while at least one other upstream is healthy.
+/// If every upstream is cooling down, probe them in round-robin order for recovery.
+fn should_skip_unhealthy_upstream(is_unhealthy: bool, has_healthy: bool) -> bool {
+    has_healthy && is_unhealthy
+}
+
+fn refresh_was_completed_by_another_request(
+    observed_generation: Option<u32>,
+    current_generation: u32,
+) -> bool {
+    observed_generation.is_some_and(|observed| observed != current_generation)
+}
+
+fn record_refresh_result(last_failure: &mut Option<Instant>, succeeded: bool) {
+    if succeeded {
+        *last_failure = None;
+    } else {
+        *last_failure = Some(Instant::now());
+    }
 }
 
 fn stale_config_limit(config_refresh: Duration) -> Duration {
@@ -454,6 +641,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unhealthy_upstream_is_skipped_when_an_alternative_is_healthy() {
+        assert!(should_skip_unhealthy_upstream(true, true));
+        assert!(!should_skip_unhealthy_upstream(false, true));
+    }
+
+    #[test]
+    fn all_unhealthy_upstreams_are_probed_for_recovery() {
+        assert!(!should_skip_unhealthy_upstream(true, false));
+    }
+
+    #[test]
+    fn concurrent_key_refresh_reuses_newer_config_generation() {
+        assert!(refresh_was_completed_by_another_request(Some(4), 5));
+        assert!(!refresh_was_completed_by_another_request(Some(5), 5));
+        assert!(!refresh_was_completed_by_another_request(None, 5));
+    }
+
+    #[test]
+    fn successful_config_refresh_clears_failure_backoff() {
+        let mut last_failure = Some(Instant::now());
+        record_refresh_result(&mut last_failure, true);
+        assert!(last_failure.is_none());
+    }
+
+    #[test]
+    fn failed_config_refresh_starts_failure_backoff() {
+        let mut last_failure = None;
+        record_refresh_result(&mut last_failure, false);
+        assert!(last_failure.is_some_and(|at| at.elapsed() < MIN_REFRESH_BACKOFF));
+    }
+
+    #[tokio::test]
+    async fn overall_query_deadline_cancels_slow_upstream_work() {
+        let started = Instant::now();
+        let result = with_query_deadline(Duration::from_millis(10), async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            Ok::<(), io::Error>(())
+        })
+        .await;
+        assert!(result.is_err());
+        assert!(started.elapsed() < Duration::from_millis(500));
+    }
+
+    #[test]
     fn padding_aligns_complete_odoh_plaintext_to_block_size() {
         for dns_len in [0usize, 1, 12, 31, 124, 125, 512, 4096, 65535] {
             let padding = block_pad_len(dns_len, 128);
@@ -484,10 +715,28 @@ mod tests {
         );
     }
 
+    fn dns_query(name: &[u8]) -> Vec<u8> {
+        let mut query = vec![0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
+        query.extend_from_slice(name);
+        query.extend_from_slice(&[0, 1, 0, 1]);
+        query
+    }
+
+    fn dns_response_for(query: &[u8]) -> Vec<u8> {
+        let mut response = query.to_vec();
+        response[2] = 0x81;
+        response[3] = 0x80;
+        response
+    }
+
     #[test]
-    fn validates_decrypted_dns_response_identity_and_flags() {
-        let query = [0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
-        let mut response = [0x12, 0x34, 0x81, 0x80, 0, 1, 0, 0, 0, 0, 0, 0];
+    fn validates_decrypted_dns_response_identity_flags_and_question() {
+        let question = [
+            7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0,
+        ];
+        let query = dns_query(&question);
+        let mut response = dns_response_for(&query);
+        assert!(validate_dns_query(&query).is_ok());
         assert!(validate_dns_response(&query, &response).is_ok());
 
         response[1] = 0x35;
@@ -495,5 +744,56 @@ mod tests {
         response[1] = 0x34;
         response[2] = 0x01;
         assert!(validate_dns_response(&query, &response).is_err());
+        response = dns_response_for(&query);
+        response[13] = b'E';
+        assert!(validate_dns_response(&query, &response).is_ok());
+        response[13] = b'y';
+        assert!(validate_dns_response(&query, &response).is_err());
+    }
+
+    #[test]
+    fn rejects_malformed_dns_query_and_question_sections() {
+        let valid = dns_query(&[
+            7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0,
+        ]);
+        assert!(validate_dns_query(&valid).is_ok());
+
+        let mut response_bit = valid.clone();
+        response_bit[2] |= 0x80;
+        assert!(validate_dns_query(&response_bit).is_err());
+
+        let mut truncated = valid.clone();
+        truncated.pop();
+        assert!(validate_dns_query(&truncated).is_err());
+
+        let mut bad_label = valid;
+        bad_label[12] = 0x40;
+        assert!(validate_dns_query(&bad_label).is_err());
+    }
+
+    #[test]
+    fn response_question_must_match_query_type_and_class() {
+        let query = dns_query(&[1, b'a', 0]);
+        let mut response = dns_response_for(&query);
+        response[query.len() - 4] = 0;
+        response[query.len() - 3] = 28;
+        assert!(validate_dns_response(&query, &response).is_err());
+    }
+
+    #[test]
+    fn accepts_compressed_response_question_matching_query() {
+        let first_name = [
+            7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0,
+        ];
+        let mut query = vec![0x12, 0x34, 0x01, 0x00, 0, 2, 0, 0, 0, 0, 0, 0];
+        query.extend_from_slice(&first_name);
+        query.extend_from_slice(&[0, 1, 0, 1]);
+        query.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1]);
+
+        let mut response = query.clone();
+        response[2] = 0x81;
+        response[3] = 0x80;
+        assert!(validate_dns_query(&query).is_ok());
+        assert!(validate_dns_response(&query, &response).is_ok());
     }
 }

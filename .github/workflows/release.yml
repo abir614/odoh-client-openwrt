@@ -6,13 +6,12 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Publish the next patch (maintenance) release, or start a new major release"
+        description: "Publish the next maintenance patch. Major releases remain disabled until the v1.0.0 acceptance gate exists."
         required: true
         default: "maintenance"
         type: choice
         options:
           - maintenance
-          - major
 
 permissions:
   contents: read
@@ -54,16 +53,12 @@ jobs:
             exit 1
           fi
           IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT"
-          if [ "$MODE" = "maintenance" ]; then
-            PATCH=$((PATCH + 1))
-            NEXT="v${MAJOR}.${MINOR}.${PATCH}"
-          elif [ "$MODE" = "major" ]; then
-            MAJOR=$((MAJOR + 1))
-            NEXT="v${MAJOR}.0.0"
-          else
-            echo "::error::Unsupported release mode: $MODE"
+          if [ "$MODE" != "maintenance" ]; then
+            echo "::error::Major releases are disabled until the mandatory v1.0.0 acceptance gate is implemented and verified."
             exit 1
           fi
+          PATCH=$((PATCH + 1))
+          NEXT="v${MAJOR}.${MINOR}.${PATCH}"
           echo "Mode: $MODE"
           echo "Current tag: ${LATEST:-none}"
           echo "Selected tag: $NEXT"

@@ -27,7 +27,7 @@ start_service() {
 
 	local enabled listen proxy target_host target_port target_path
 	local target_config_path odoh_config_hex bootstrap proxy_ip target_ip
-	local config_refresh timeout padding max_concurrency verbose
+	local config_refresh timeout query_timeout padding max_concurrency verbose
 
 	config_get_bool enabled main enabled 0
 	[ "$enabled" -eq 1 ] || return 0
@@ -43,6 +43,7 @@ start_service() {
 	config_get target_ip main target_ip ""
 	config_get config_refresh main config_refresh ""
 	config_get timeout main timeout ""
+	config_get query_timeout main query_timeout ""
 	config_get padding main padding ""
 	config_get max_concurrency main max_concurrency ""
 	config_get_bool verbose main verbose 0
@@ -68,6 +69,7 @@ start_service() {
 	append_opt "$target_ip" "--target-ip"
 	append_opt "$config_refresh" "--config-refresh"
 	append_opt "$timeout" "--timeout"
+	append_opt "$query_timeout" "--query-timeout"
 	append_opt "$padding" "--padding"
 	append_opt "$max_concurrency" "--max-concurrency"
 	[ "$verbose" -eq 1 ] && procd_append_param command "--verbose"
