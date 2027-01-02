@@ -4,7 +4,7 @@
 //! the ODoH-specific key ID, query framing/AAD, exporter-based response keys,
 //! response nonce/AAD, and strict zero-padding checks independently of odoh-rs.
 
-use std::{convert::Infallible, io};
+use std::{convert::Infallible, io::{self, Write}, process::{Command, Stdio}};
 
 use aws_lc_rs::{aead, hkdf};
 use hpke::{
@@ -252,54 +252,26 @@ fn pq_odoh_query_and_response_follow_rfc9230_construction() {
     encrypted_message.extend_from_slice(&ciphertext);
     encode_vec16(&encrypted_message, &mut query_wire).unwrap();
 
-    // Independently exercise target-side HPKE open and ODoH response key derivation.
-    let mut offset = 0;
-    assert_eq!(query_wire[0], 0x01);
-    let parsed_key_id = decode_vec16(&query_wire, &mut offset).unwrap();
-    assert_eq!(parsed_key_id, key_id);
-    let parsed_encrypted = decode_vec16(&query_wire, &mut offset).unwrap();
-    assert_eq!(offset, query_wire.len());
-    let enc_len = <Kem as KemTrait>::EncappedKey::size();
-    let parsed_enc =
-        <Kem as KemTrait>::EncappedKey::from_bytes(&parsed_encrypted[..enc_len]).unwrap();
-    let mut target_ctx = setup_receiver::<ChaCha20Poly1305, HkdfSha256, Kem>(
-        &OpModeR::Base,
-        &target_sk,
-        &parsed_enc,
-        HPKE_INFO,
-    )
-    .unwrap();
-    let opened_query = target_ctx.open(&parsed_encrypted[enc_len..], &aad).unwrap();
-    assert_eq!(opened_query, query_plaintext);
+    // The independent Go target parses the RFC 9230 query and creates its response.
+    let resp_nonce = [0x5au8; RESPONSE_NONCE_LEN];
+    let dns_response = hex("123481800001000000000000076578616d706c6503636f6d0000010001");
+    let peer_input = format!(
+        "config={}\nkey_id={}\nrequest_wire={}\nresp_nonce={}\ndns_response={}\n",
+        hex_encode(&config),
+        hex_encode(&key_id),
+        hex_encode(&query_wire),
+        hex_encode(&resp_nonce),
+        hex_encode(&dns_response),
+    );
+    let peer_output = run_go_odoh_target(&peer_input);
+    assert_eq!(parse_peer_hex(&peer_output, "query_dns"), dns_query);
+
     let mut client_exporter = [0u8; AEAD_KEY_LEN];
-    let mut target_exporter = [0u8; AEAD_KEY_LEN];
     client_ctx
         .export(EXPORTER_LABEL, &mut client_exporter)
         .unwrap();
-    target_ctx
-        .export(EXPORTER_LABEL, &mut target_exporter)
-        .unwrap();
-    assert_eq!(client_exporter, target_exporter);
-
-    let resp_nonce = [0x5au8; RESPONSE_NONCE_LEN];
-    let (response_key, response_nonce) =
-        derive_response_material(&target_exporter, &opened_query, &resp_nonce).unwrap();
-    let dns_response = hex("123481800001000000000000076578616d706c6503636f6d0000010001");
-    let response_plaintext = encode_plaintext(&dns_response, 7).unwrap();
-    let resp_aad = response_aad(&resp_nonce).unwrap();
-    let response_ciphertext = response_seal(
-        &response_key,
-        &response_nonce,
-        &resp_aad,
-        &response_plaintext,
-    )
-    .unwrap();
-
-    // RFC 9230 response message: type=0x02, response nonce in key_id.
-    let mut response_wire = vec![0x02];
-    encode_vec16(&resp_nonce, &mut response_wire).unwrap();
-    encode_vec16(&response_ciphertext, &mut response_wire).unwrap();
-    let mut offset = 0;
+    let response_wire = parse_peer_hex(&peer_output, "response_wire");
+    let mut offset = 1;
     assert_eq!(response_wire[0], 0x02);
     let parsed_nonce = decode_vec16(&response_wire, &mut offset).unwrap();
     let parsed_ct = decode_vec16(&response_wire, &mut offset).unwrap();
@@ -337,6 +309,40 @@ fn pq_odoh_rejects_bad_padding_and_authenticated_response_tampering() {
     let mut changed_ct = ciphertext;
     changed_ct[0] ^= 1;
     assert!(response_open(&key, &nonce, &aad, &changed_ct).is_err());
+}
+
+fn run_go_odoh_target(input: &str) -> String {
+    let mut child = Command::new("go")
+        .args(["run", ".", "odoh-target"])
+        .current_dir("tests/xwing-go")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("Go 1.26+ must be installed for the independent ODoH target");
+    child.stdin.take().expect("Go target stdin")
+        .write_all(input.as_bytes()).expect("write ODoH request to Go target");
+    let output = child.wait_with_output().expect("wait for Go ODoH target");
+    assert!(output.status.success(), "Go ODoH target failed: {}",
+        String::from_utf8_lossy(&output.stderr));
+    String::from_utf8(output.stdout).expect("Go target output must be UTF-8")
+}
+
+fn parse_peer_hex(output: &str, key: &str) -> Vec<u8> {
+    let value = output.lines()
+        .find_map(|line| line.strip_prefix(&format!("{key}=")))
+        .unwrap_or_else(|| panic!("Go ODoH target omitted {key}"));
+    hex(value)
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut output = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        output.push(HEX[(byte >> 4) as usize] as char);
+        output.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    output
 }
 
 fn hex(input: &str) -> Vec<u8> {
