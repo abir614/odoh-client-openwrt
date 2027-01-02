@@ -238,7 +238,6 @@ fn xwing_hpke_rejects_non_contributory_x25519_component() {
     );
 }
 
-
 fn run_go_hpke_peer(mode: &str, input: &str) -> String {
     let mut child = Command::new("go")
         .args(["run", ".", mode])
@@ -323,14 +322,13 @@ fn xwing_hpke_interoperates_both_directions_with_go_stdlib() {
     // Rust sender -> Go receiver.
     let mut rng = rand::rng();
     let (rust_sk, rust_pk) = Kem::gen_keypair_with_rng(&mut rng);
-    let (rust_enc, mut rust_sender) =
-        setup_sender_with_rng::<ChaCha20Poly1305, HkdfSha256, Kem>(
-            &OpModeS::Base,
-            &rust_pk,
-            &info,
-            &mut rng,
-        )
-        .unwrap();
+    let (rust_enc, mut rust_sender) = setup_sender_with_rng::<ChaCha20Poly1305, HkdfSha256, Kem>(
+        &OpModeS::Base,
+        &rust_pk,
+        &info,
+        &mut rng,
+    )
+    .unwrap();
     let rust_ciphertext = rust_sender.seal(&plaintext, &aad).unwrap();
     let mut rust_exporter = vec![0u8; 32];
     rust_sender
