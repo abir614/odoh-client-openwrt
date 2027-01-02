@@ -68,9 +68,13 @@ jobs:
           go-version: '1.26.0'
           cache: false
 
+      - name: Resolve independent CIRCL test dependencies
+        working-directory: tests/xwing-circl
+        run: go mod tidy
+
       - name: Test independent CIRCL X-Wing HPKE vector
         working-directory: tests/xwing-circl
-        run: go test -v ./...
+        run: go test -mod=readonly -v ./...
 
       - name: Run Clippy (AWS-LC)
         run: cargo clippy --locked --all-targets -- -D warnings
