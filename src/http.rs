@@ -2,7 +2,7 @@ use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Mutex, RwLock};
 use tokio::time::timeout;
@@ -210,10 +210,13 @@ impl HttpsClient {
     }
 }
 
-async fn exchange(
-    stream: &mut TlsStream<TcpStream>,
+async fn exchange<S>(
+    stream: &mut S,
     req: &[u8],
-) -> io::Result<(HttpResponse, bool)> {
+) -> io::Result<(HttpResponse, bool)>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     stream.write_all(req).await?;
     stream.flush().await?;
 
@@ -687,4 +690,81 @@ mod tests {
         assert!(parse_status_code("HTTP/1.1 600").is_err());
         assert_eq!(parse_status_code("HTTP/1.1 200 OK").unwrap(), 200);
     }
+    async fn exchange_with_response(response: Vec<u8>) -> io::Result<(HttpResponse, bool)> {
+        let (mut client, mut peer) = tokio::io::duplex(MAX_BODY_BYTES + MAX_HEADER_BYTES + 64);
+        let writer = tokio::spawn(async move {
+            peer.write_all(&response).await?;
+            io::Result::Ok(())
+        });
+        let result = exchange(&mut client, b"GET / HTTP/1.1\\r\\nHost: example\\r\\n\\r\\n").await;
+        writer.await.expect("response writer task panicked")?;
+        result
+    }
+
+    #[tokio::test]
+    async fn exchange_accepts_exact_content_length_body() {
+        let response = b"HTTP/1.1 200 OK\\r\\nContent-Length: 4\\r\\n\\r\\nWiki".to_vec();
+        let (parsed, reusable) = exchange_with_response(response).await.unwrap();
+        assert_eq!(parsed.status, 200);
+        assert_eq!(parsed.body, b"Wiki");
+        assert!(reusable);
+    }
+
+    #[tokio::test]
+    async fn exchange_rejects_connection_reset_before_headers() {
+        let (mut client, peer) = tokio::io::duplex(64);
+        drop(peer);
+        let error = exchange(&mut client, b"GET / HTTP/1.1\\r\\n\\r\\n")
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[tokio::test]
+    async fn exchange_rejects_truncated_content_length_body() {
+        let response = b"HTTP/1.1 200 OK\\r\\nContent-Length: 5\\r\\n\\r\\nWiki".to_vec();
+        let error = exchange_with_response(response).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[tokio::test]
+    async fn exchange_rejects_malformed_status_and_ambiguous_framing() {
+        let malformed = b"HTTP/1.1 nope\\r\\nContent-Length: 0\\r\\n\\r\\n".to_vec();
+        assert_eq!(
+            exchange_with_response(malformed).await.unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        let ambiguous = b"HTTP/1.1 200 OK\\r\\nContent-Length: 1\\r\\nContent-Length: 2\\r\\n\\r\\na".to_vec();
+        assert_eq!(
+            exchange_with_response(ambiguous).await.unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[tokio::test]
+    async fn exchange_rejects_oversized_content_length_before_body_allocation() {
+        let response = format!(
+            "HTTP/1.1 200 OK\\r\\nContent-Length: {}\\r\\n\\r\\n",
+            MAX_BODY_BYTES + 1
+        )
+        .into_bytes();
+        assert_eq!(
+            exchange_with_response(response).await.unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[tokio::test]
+    async fn exchange_rejects_chunked_body_over_limit() {
+        let response = format!(
+            "HTTP/1.1 200 OK\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n{:x}\\r\\n",
+            MAX_BODY_BYTES + 1
+        )
+        .into_bytes();
+        assert_eq!(
+            exchange_with_response(response).await.unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
 }
