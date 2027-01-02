@@ -697,14 +697,14 @@ mod tests {
             peer.write_all(&response).await?;
             io::Result::Ok(())
         });
-        let result = exchange(&mut client, b"GET / HTTP/1.1\\r\\nHost: example\\r\\n\\r\\n").await;
+        let result = exchange(&mut client, b"GET / HTTP/1.1\r\nHost: example\r\n\r\n").await;
         writer.await.expect("response writer task panicked")?;
         result
     }
 
     #[tokio::test]
     async fn exchange_accepts_exact_content_length_body() {
-        let response = b"HTTP/1.1 200 OK\\r\\nContent-Length: 4\\r\\n\\r\\nWiki".to_vec();
+        let response = b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nWiki".to_vec();
         let (parsed, reusable) = exchange_with_response(response).await.unwrap();
         assert_eq!(parsed.status, 200);
         assert_eq!(parsed.body, b"Wiki");
@@ -715,7 +715,7 @@ mod tests {
     async fn exchange_rejects_connection_reset_before_headers() {
         let (mut client, peer) = tokio::io::duplex(64);
         drop(peer);
-        let error = exchange(&mut client, b"GET / HTTP/1.1\\r\\n\\r\\n")
+        let error = exchange(&mut client, b"GET / HTTP/1.1\r\n\r\n")
             .await
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
@@ -723,19 +723,19 @@ mod tests {
 
     #[tokio::test]
     async fn exchange_rejects_truncated_content_length_body() {
-        let response = b"HTTP/1.1 200 OK\\r\\nContent-Length: 5\\r\\n\\r\\nWiki".to_vec();
+        let response = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nWiki".to_vec();
         let error = exchange_with_response(response).await.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
     }
 
     #[tokio::test]
     async fn exchange_rejects_malformed_status_and_ambiguous_framing() {
-        let malformed = b"HTTP/1.1 nope\\r\\nContent-Length: 0\\r\\n\\r\\n".to_vec();
+        let malformed = b"HTTP/1.1 nope\r\nContent-Length: 0\r\n\r\n".to_vec();
         assert_eq!(
             exchange_with_response(malformed).await.unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
-        let ambiguous = b"HTTP/1.1 200 OK\\r\\nContent-Length: 1\\r\\nContent-Length: 2\\r\\n\\r\\na".to_vec();
+        let ambiguous = b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\na".to_vec();
         assert_eq!(
             exchange_with_response(ambiguous).await.unwrap_err().kind(),
             io::ErrorKind::InvalidData
@@ -745,7 +745,7 @@ mod tests {
     #[tokio::test]
     async fn exchange_rejects_oversized_content_length_before_body_allocation() {
         let response = format!(
-            "HTTP/1.1 200 OK\\r\\nContent-Length: {}\\r\\n\\r\\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
             MAX_BODY_BYTES + 1
         )
         .into_bytes();
@@ -758,7 +758,7 @@ mod tests {
     #[tokio::test]
     async fn exchange_rejects_chunked_body_over_limit() {
         let response = format!(
-            "HTTP/1.1 200 OK\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n{:x}\\r\\n",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n",
             MAX_BODY_BYTES + 1
         )
         .into_bytes();
