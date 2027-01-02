@@ -28,14 +28,13 @@ fn xwing_hpke_round_trip_serialization_and_exporter_agreement() {
 
     let recipient_pk = <Kem as KemTrait>::PublicKey::from_bytes(&recipient_pk_bytes).unwrap();
 
-    let (encapped_key, mut sender_ctx) =
-        setup_sender_with_rng::<AesGcm128, HkdfSha256, Kem>(
-            &OpModeS::Base,
-            &recipient_pk,
-            INFO,
-            &mut rng,
-        )
-        .unwrap();
+    let (encapped_key, mut sender_ctx) = setup_sender_with_rng::<AesGcm128, HkdfSha256, Kem>(
+        &OpModeS::Base,
+        &recipient_pk,
+        INFO,
+        &mut rng,
+    )
+    .unwrap();
 
     let encapped_bytes = encapped_key.to_bytes();
     assert_eq!(encapped_bytes.len(), 1120);
