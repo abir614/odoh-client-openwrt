@@ -12,30 +12,6 @@ This file tracks work that is **not already being implemented in an open pull re
 Do not duplicate active PR work here. Before starting a task, check open PRs and update
 this list when work begins or is completed.
 
-## Next: finish reliability work after PR #14
-
-- [ ] Define and align DNS message-size limits across the client, relay, and target; test boundary and oversized-message behavior.
-- [ ] Add fault-injection tests for connection refusal, reset, interrupted reads/writes, malformed HTTP responses, and recovery.
-- [ ] Test concurrency limits under load and prove they bound memory use on constrained devices.
-- [ ] Add repeated configuration-refresh and key-rotation tests, including concurrent refreshes and failure/recovery cases.
-- [ ] Run leak/regression tests for file descriptors, memory, sockets, and pooled connections under sustained query traffic.
-- [ ] Verify explicitly that all failure paths avoid ordinary-DNS or other plaintext fallback.
-
-## Post-quantum ODoH — experimental, compatibility-preserving
-
-**Goal:** Keep this application an ODoH-only client that preserves RFC 9230 X25519 interoperability and adds an opt-in PQ/T HPKE profile. This phase changes the client only. The currently deployed Worker and all public relays remain untouched.
-
-- [x] Re-check the current IETF HPKE-PQ specification, IANA HPKE registry, status of relevant drafts/RFCs, and exact serialization/codepoints before selecting a profile; experimental profile pinned to `draft-ietf-hpke-pq-05` Appendix A.5 (`0x647A` MLKEM768-X25519/X-Wing, `0x0001` HKDF-SHA256, `0x0003` ChaCha20Poly1305; public-key/encapsulation sizes 1216/1120 bytes). Rechecked 2027-01-02: IANA currently labels `0x647A` X-Wing and references `draft-connolly-cfrg-xwing-kem-06`; HPKE-PQ-05 is still an Internet-Draft and expires 2027-01-07, so this remains an experimental pin, not a finalized standard.
-- [x] Assess published `odoh-rs 1.0.5` and current upstream `master`: both remain fixed to X25519, reject other KEM profiles, and hardcode SHA-256/AES-128-GCM response processing. A dependency bump or feature toggle is insufficient. Evidence: `PQ-HPKE-CLIENT-ASSESSMENT.md`.
-- [x] Verify the PQ/T KEM and HPKE implementation against the exact pinned specification's official vectors, including key serialization, encapsulation/decapsulation, exporter output, and negative cases. Verified 2027-01-02 in CI run 53323264909: HPKE-PQ-05 Appendix A.5 ciphertext/exporter vector, Rust round-trip and strict non-contributory X25519 rejection, bidirectional Rust/Go 1.26 HPKE interoperability, and independent CIRCL X-Wing KEM vector all passed.
-- [ ] Run classical RFC 9230 regression vectors and verify classical end-to-end operation against the existing, unchanged Worker through the unchanged relay path.
-- [ ] Keep HPKE profile selection independent from TLS cipher/key-exchange configuration; test hybrid TLS separately and do not treat it as PQ-HPKE.
-- [ ] Define downgrade policy explicitly: never fall back to plaintext; classical ODoH remains available only through explicit supported-config selection; profile failures must be observable.
-- [ ] Measure CPU, memory, latency, binary-size, and startup impact on the AR9344/OpenWrt target before considering PQ support production-ready.
-- [ ] Keep PQ support experimental and disabled/opt-in until vectors, cross-implementation tests, security review, and constrained-device acceptance criteria pass.
-
-**Phase boundary:** Do not modify or deploy the Worker in this phase. PQ interoperability with the deployed classical-only Worker is not a client-phase pass criterion and must not be reported as passing. Worker-side PQ support is a subsequent phase, starting only after the client implementation and its independent PQ verification are complete and the user authorizes that phase.
-
 ## Linux portability and service architecture
 
 - [ ] Separate the shared Rust client/core from platform-specific service management without replacing the production `odoh-rs` implementation.
@@ -65,6 +41,17 @@ this list when work begins or is completed.
 - [ ] Add build provenance and a verifiable link between source revision and release artifacts.
 - [ ] Independently verify release signatures and checksums; document the verification procedure.
 - [ ] Document vulnerability reporting and response procedures and keep them aligned with the project's actual support policy.
+
+## Final pre-release reliability and DNS validation
+
+Complete this deferred reliability scope after **Security, interoperability, and release engineering** and immediately before the v1.0.0 major stable-release acceptance gate. Track implementation in PR #18, which remains on hold until this stage.
+
+- [ ] Add fault-injection tests for connection refusal, reset, interrupted reads/writes, malformed HTTP responses, and recovery.
+- [ ] Test concurrency limits under load and prove they bound memory use on constrained devices.
+- [ ] Add repeated configuration-refresh and key-rotation tests, including concurrent refreshes and failure/recovery cases.
+- [ ] Run leak/regression tests for file descriptors, memory, sockets, and pooled connections under sustained query traffic.
+- [ ] Verify explicitly that all failure paths avoid ordinary-DNS or other plaintext fallback.
+- [ ] Define and align DNS message-size limits across the client, relay, and target; test boundary and oversized-message behavior.
 
 ## v1.0.0 acceptance gate — do not release until all pass
 
