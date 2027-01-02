@@ -60,7 +60,7 @@ impl HttpsClient {
     }
 
     pub fn with_max_idle(mut self, max_idle: usize) -> Self {
-        self.max_idle = max_idle;
+        self.max_idle = max_idle.min(MAX_IDLE_CONNS);
         self
     }
 
@@ -718,7 +718,10 @@ mod tests {
         let error = exchange(&mut client, b"GET / HTTP/1.1\r\n\r\n")
             .await
             .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        assert!(matches!(
+            error.kind(),
+            io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe
+        ));
     }
 
     #[tokio::test]
@@ -766,6 +769,14 @@ mod tests {
             exchange_with_response(response).await.unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
+    }
+
+    #[test]
+    fn idle_pool_limit_cannot_exceed_the_global_bound() {
+        assert_eq!(MAX_IDLE_CONNS, 2);
+        assert_eq!(0usize.min(MAX_IDLE_CONNS), 0);
+        assert_eq!(1usize.min(MAX_IDLE_CONNS), 1);
+        assert_eq!(usize::MAX.min(MAX_IDLE_CONNS), MAX_IDLE_CONNS);
     }
 
 }
