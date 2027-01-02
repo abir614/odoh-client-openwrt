@@ -26,7 +26,8 @@ this list when work begins or is completed.
 **Goal:** Keep this application an ODoH-only client that remains interoperable with existing RFC 9230 X25519 targets and public relays, while adding optional PQ-HPKE capability when a mutually compatible profile is available. Public relays are outside this project's control and must not require modification.
 
 - [ ] Re-check the current IETF HPKE-PQ specification, IANA HPKE registry, status of relevant drafts/RFCs, and exact serialization/codepoints before selecting a profile; do not implement against an expired or superseded draft mapping.
-- [ ] Assess upstream `odoh-rs` support and extension options for the selected profile. Prefer an upstream change or narrow integration; do not replace `odoh-rs` with an in-house ODoH/HPKE implementation merely to obtain crypto agility.
+- [x] Assess published `odoh-rs 1.0.5` and current upstream `master`: both remain fixed to X25519, reject other KEM profiles, and hardcode SHA-256/AES-128-GCM response processing. A dependency bump or feature toggle is insufficient. Evidence: `PQ-HPKE-CLIENT-ASSESSMENT.md`.
+- [ ] Implement a narrowly scoped, profile-aware ODoH crypto core/fork for classical X25519 plus one pinned PQ/T hybrid profile. Preserve RFC 9230 framing, plaintext encoding, AAD, classical interoperability, and the existing HTTP/DNS/TLS layers; retain upstream attribution for reused code.
 - [ ] Define an explicit, versioned profile/capability-selection design for classical X25519 and optional PQ-HPKE. Unknown or unsupported configurations must be handled safely.
 - [ ] Preserve standard RFC 9230 X25519 operation and existing target configuration discovery throughout development; PQ must be additive, never mandatory for existing targets.
 - [ ] Implement PQ-HPKE experimentally only after the profile, client-library path, key/config encoding, and test vectors are pinned and reviewed.
@@ -85,4 +86,4 @@ this list when work begins or is completed.
 
 - [ ] Do not access or modify repositories other than the explicitly authorized client and Worker repositories.
 - [ ] Do not deploy Workers, rotate production keys, or modify external infrastructure without explicit authorization.
-- [ ] Do not replace `odoh-rs` with an in-house ODoH/cryptographic implementation absent a verified material security/privacy weakness that cannot reasonably be fixed upstream or with a narrow mitigation.
+- [ ] Do not rewrite unrelated ODoH framing, HTTP transport, DNS validation, listener, or TLS components. A narrow profile-aware ODoH crypto-layer rewrite is authorized and required by the verified `odoh-rs` limitation; keep it experimental until vectors, review, interop, and device gates pass.
