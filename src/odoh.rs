@@ -611,9 +611,7 @@ fn parse_odoh_config(bytes: &[u8]) -> io::Result<crate::odoh_profile::SelectedCo
     crate::odoh_profile::select_config(bytes)
 }
 
-fn parse_classical_config(
-    contents: &[u8],
-) -> io::Result<ObliviousDoHConfigContents> {
+fn parse_classical_config(contents: &[u8]) -> io::Result<ObliviousDoHConfigContents> {
     let mut slice = contents;
     let config: ObliviousDoHConfigContents = parse(&mut slice).map_err(|e| {
         io::Error::new(
