@@ -121,3 +121,15 @@ Upstream source inspected:
 6. Required evidence before marking implementation complete: official HPKE vectors, RFC 9230 classical regression vectors, negative/malformed config and message tests, client/target cross-implementation tests, and builds for supported host/OpenWrt targets. No production readiness claim before unchanged-relay end-to-end tests and AR9344 resource measurements.
 
 **Current implementation status:** source implementation has not yet begun. This assessment is a verified feasibility decision, not an implementation or interoperability success.
+
+
+## Candidate HPKE implementation security gate
+
+A candidate Rust implementation exists, but it is not yet approved for production use:
+
+- RustCrypto hpke 0.15.3 exposes X-Wing and ML-KEM support. Its published audit history says there has been no paid audit of the crate; the cited Cloudflare security review covered version 0.8, not the current 0.15 PQ implementation or its new PQ dependencies.
+- The transitive RustCrypto x-wing 0.1.1 crate explicitly says it implements X-Wing draft revision 06 and has never been independently audited. The hpke 0.15.3 X-Wing source also cites the older HPKE-PQ draft-03 mapping. The current X-Wing specification is draft-11. This revision gap must be resolved with byte-for-byte official-vector tests before adopting it.
+- hpke exposes both XWing and XWingRejectNonContrib. The latter rejects all-zero X25519 shared-secret results during decapsulation. The Worker/target implementation must pin and test the required behavior; a valid sender-generated ciphertext should interoperate, but malformed low-order-point behavior must not be left implicit.
+- The current X-Wing draft and registry assignment remain drafts/registry references, not a published RFC. This is acceptable for an opt-in experiment only, not a claim of finalized or independently audited PQ security.
+
+**Implementation rule:** use the candidate only in an isolated experimental branch until it passes the current draft-11 KEM vectors, HPKE vectors for the exact KDF/AEAD suite, ODoH-specific test vectors, negative decapsulation tests, and security review. Do not enable it in a release build by default or label the service production-PQ-ready based solely on a successful round trip.
