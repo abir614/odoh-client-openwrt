@@ -12,15 +12,6 @@ This file tracks work that is **not already being implemented in an open pull re
 Do not duplicate active PR work here. Before starting a task, check open PRs and update
 this list when work begins or is completed.
 
-## Next: finish reliability work after PR #14
-
-- [ ] Define and align DNS message-size limits across the client, relay, and target; test boundary and oversized-message behavior.
-- [ ] Add fault-injection tests for connection refusal, reset, interrupted reads/writes, malformed HTTP responses, and recovery.
-- [ ] Test concurrency limits under load and prove they bound memory use on constrained devices.
-- [ ] Add repeated configuration-refresh and key-rotation tests, including concurrent refreshes and failure/recovery cases.
-- [ ] Run leak/regression tests for file descriptors, memory, sockets, and pooled connections under sustained query traffic.
-- [ ] Verify explicitly that all failure paths avoid ordinary-DNS or other plaintext fallback.
-
 ## Post-quantum ODoH — experimental, compatibility-preserving
 
 **Goal:** Keep this application an ODoH-only client that preserves RFC 9230 X25519 interoperability and adds an opt-in PQ/T HPKE profile. This phase changes the client only. The currently deployed Worker and all public relays remain untouched.
