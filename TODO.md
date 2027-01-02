@@ -58,6 +58,10 @@ this list when work begins or is completed.
 - [ ] Independently verify release signatures and checksums; document the verification procedure.
 - [ ] Document vulnerability reporting and response procedures and keep them aligned with the project's actual support policy.
 
+## Final pre-release DNS message-size validation
+
+- [ ] Define and align DNS message-size limits across the client, relay, and target; test boundary and oversized-message behavior. Complete this after **Security, interoperability, and release engineering** and immediately before the v1.0.0 major stable-release acceptance gate.
+
 ## v1.0.0 acceptance gate — do not release until all pass
 
 - [ ] Demonstrate RFC 9230 interoperability with reproducible test evidence.
