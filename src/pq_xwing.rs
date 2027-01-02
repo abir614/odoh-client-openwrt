@@ -87,25 +87,20 @@ fn decode_hex(value: &str) -> Vec<u8> {
 #[test]
 fn hpke_pq_05_xwing_hkdf_sha256_chacha20poly1305_vector() {
     // draft-ietf-hpke-pq-05, Appendix A.5 (MLKEM768-X25519).
-    let ikm_r: [u8; 32] = decode_hex(
-        "c8575d137deab99ac98fb0873048c83c3a1f47ef5b409f609c0ca652f58c83e0",
-    )
+    let ikm_r: [u8; 32] =
+        decode_hex("c8575d137deab99ac98fb0873048c83c3a1f47ef5b409f609c0ca652f58c83e0")
+            .try_into()
+            .unwrap();
+    let ikm_e: [u8; 64] = decode_hex(concat!(
+        "c82228383c9fb887f7d8b332c28262024eda5b6b0ecd2325fe662daffc0594fa",
+        "d4990e7c8d13812137d06ba7017453de675ab0388d418853617f3ca58cc5daf3"
+    ))
     .try_into()
     .unwrap();
-    let ikm_e: [u8; 64] = decode_hex(
-        concat!(
-            "c82228383c9fb887f7d8b332c28262024eda5b6b0ecd2325fe662daffc0594fa",
-            "d4990e7c8d13812137d06ba7017453de675ab0388d418853617f3ca58cc5daf3"
-        ),
-    )
-    .try_into()
-    .unwrap();
-    let info = decode_hex(
-        concat!(
-            "3466363436353230366636653230363132303437373236353633363936313665",
-            "3230353537323665"
-        ),
-    );
+    let info = decode_hex(concat!(
+        "3466363436353230366636653230363132303437373236353633363936313665",
+        "3230353537323665"
+    ));
     let (recipient_sk, recipient_pk) = Kem::derive_keypair(&ikm_r);
     assert_eq!(recipient_pk.to_bytes().len(), 1216);
 
@@ -121,27 +116,22 @@ fn hpke_pq_05_xwing_hkdf_sha256_chacha20poly1305_vector() {
     vector_rng.finish();
     assert_eq!(encapped_key.to_bytes().len(), 1120);
 
-    let plaintext = decode_hex(
-        concat!(
-            "343236353631373537343739323036393733323037343732373537343638326332",
-            "30373437323735373436383230363236353631373537343739"
-        ),
-    );
+    let plaintext = decode_hex(concat!(
+        "343236353631373537343739323036393733323037343732373537343638326332",
+        "30373437323735373436383230363236353631373537343739"
+    ));
     let aad = decode_hex("436f756e742d30");
-    let expected_ciphertext = decode_hex(
-        concat!(
-            "a4ab74475a498ed725f685421f67c09a4783fe76f67bd251e1e73db8eb1452dfad",
-            "4df3c6453f7edecc7bb055dde561e2efd54d73a3d4f1f2f02eac90ba1e9b84ded6",
-            "6d43aee6393524db"
-        ),
-    );
+    let expected_ciphertext = decode_hex(concat!(
+        "a4ab74475a498ed725f685421f67c09a4783fe76f67bd251e1e73db8eb1452dfad",
+        "4df3c6453f7edecc7bb055dde561e2efd54d73a3d4f1f2f02eac90ba1e9b84ded6",
+        "6d43aee6393524db"
+    ));
     let ciphertext = sender_ctx.seal(&plaintext, &aad).unwrap();
     assert_eq!(ciphertext, expected_ciphertext);
 
     let export_context = decode_hex("70736575646f72616e646f6d30");
-    let expected_export = decode_hex(
-        "14b64c194571a8e6fc16cb4d22754c79391081174b6001cd8050142f928defbb",
-    );
+    let expected_export =
+        decode_hex("14b64c194571a8e6fc16cb4d22754c79391081174b6001cd8050142f928defbb");
     let mut exported = vec![0u8; 32];
     sender_ctx.export(&export_context, &mut exported).unwrap();
     assert_eq!(exported, expected_export);
