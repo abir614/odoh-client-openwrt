@@ -132,7 +132,7 @@ mod tests {
 
     // RFC 9230 X25519 / HKDF-SHA256 / AES-128-GCM config fixture.
     const CLASSICAL_CONFIG: &str =
-        "002c000100280020000100010020ba90e48b265c8377e3d94c8713dafca310ea48e9bc942";
+        "002c000100280020000100010020bbd80565312cff62c44020a60c511711a6754425d5f42be1de3bca6b9bb3c50f";
 
     fn decode_hex(input: &str) -> Vec<u8> {
         input
@@ -196,7 +196,7 @@ mod tests {
     fn rejects_malformed_version_one_key_length() {
         let mut bytes = decode_hex(CLASSICAL_CONFIG);
         // The inner public-key length claims 31 bytes while 32 bytes are present.
-        bytes[9] = 31;
+        bytes[13] = 31;
         assert!(select_config(&bytes).is_err());
     }
 
