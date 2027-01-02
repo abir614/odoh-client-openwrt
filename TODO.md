@@ -27,8 +27,6 @@ this list when work begins or is completed.
 
 - [ ] Re-check the current IETF HPKE-PQ specification, IANA HPKE registry, status of relevant drafts/RFCs, and exact serialization/codepoints before selecting a profile; pin the precise profile revision and suite tuple.
 - [x] Assess published `odoh-rs 1.0.5` and current upstream `master`: both remain fixed to X25519, reject other KEM profiles, and hardcode SHA-256/AES-128-GCM response processing. A dependency bump or feature toggle is insufficient. Evidence: `PQ-HPKE-CLIENT-ASSESSMENT.md`.
-- [ ] Implement a narrowly scoped, profile-aware ODoH crypto core for classical X25519 plus one precisely pinned PQ/T hybrid profile. Preserve RFC 9230 framing, plaintext encoding, AAD, classical interoperability, and existing HTTP/DNS/TLS layers; retain upstream attribution for reused code.
-- [ ] Preserve standard RFC 9230 X25519 operation and existing target configuration discovery. PQ remains additive, experimental, and opt-in.
 - [ ] Verify the PQ/T KEM and HPKE implementation against the exact pinned specification's official vectors, including key serialization, encapsulation/decapsulation, exporter output, and negative cases.
 - [ ] Verify ODoH-specific PQ/T construction with deterministic client-side tests and an independently implemented compatible test target. These tests establish client crypto correctness only; they do not establish compatibility with the currently deployed Worker.
 - [ ] Run classical RFC 9230 regression vectors and verify classical end-to-end operation against the existing, unchanged Worker through the unchanged relay path.
