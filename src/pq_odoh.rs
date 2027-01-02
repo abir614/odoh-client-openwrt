@@ -31,40 +31,56 @@ struct FixedRng {
 }
 
 impl FixedRng {
-    fn new(bytes: [u8; 64]) -> Self { Self { bytes, offset: 0 } }
+    fn new(bytes: [u8; 64]) -> Self {
+        Self { bytes, offset: 0 }
+    }
     fn fill(&mut self, out: &mut [u8]) {
-        let end = self.offset.checked_add(out.len()).expect("rng offset overflow");
+        let end = self
+            .offset
+            .checked_add(out.len())
+            .expect("rng offset overflow");
         assert!(end <= self.bytes.len(), "fixed vector RNG exhausted");
         out.copy_from_slice(&self.bytes[self.offset..end]);
         self.offset = end;
     }
-    fn finish(self) { assert_eq!(self.offset, 64, "not all vector entropy consumed"); }
+    fn finish(self) {
+        assert_eq!(self.offset, 64, "not all vector entropy consumed");
+    }
 }
 
 impl TryRng for FixedRng {
     type Error = Infallible;
     fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
-        let mut b = [0; 4]; self.fill(&mut b); Ok(u32::from_le_bytes(b))
+        let mut b = [0; 4];
+        self.fill(&mut b);
+        Ok(u32::from_le_bytes(b))
     }
     fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
-        let mut b = [0; 8]; self.fill(&mut b); Ok(u64::from_le_bytes(b))
+        let mut b = [0; 8];
+        self.fill(&mut b);
+        Ok(u64::from_le_bytes(b))
     }
     fn try_fill_bytes(&mut self, out: &mut [u8]) -> Result<(), Self::Error> {
-        self.fill(out); Ok(())
+        self.fill(out);
+        Ok(())
     }
 }
 impl TryCryptoRng for FixedRng {}
 
 struct OutputLen(usize);
 impl hkdf::KeyType for OutputLen {
-    fn len(&self) -> usize { self.0 }
+    fn len(&self) -> usize {
+        self.0
+    }
 }
 
 fn expand(prk: &hkdf::Prk, label: &[u8], len: usize) -> io::Result<Vec<u8>> {
-    let okm = prk.expand(&[label], OutputLen(len))
+    let okm = prk
+        .expand(&[label], OutputLen(len))
         .map_err(|_| invalid("HKDF-Expand failed"))?;
     let mut out = vec![0; len];
-    okm.fill(&mut out).map_err(|_| invalid("HKDF output failed"))?;
+    okm.fill(&mut out)
+        .map_err(|_| invalid("HKDF output failed"))?;
     Ok(out)
 }
 
@@ -87,17 +103,28 @@ fn encode_vec16(value: &[u8], out: &mut Vec<u8>) -> io::Result<()> {
 }
 
 fn decode_vec16(input: &[u8], offset: &mut usize) -> io::Result<Vec<u8>> {
-    let header_end = offset.checked_add(2).ok_or_else(|| invalid("offset overflow"))?;
-    let header = input.get(*offset..header_end).ok_or_else(|| invalid("truncated uint16 length"))?;
+    let header_end = offset
+        .checked_add(2)
+        .ok_or_else(|| invalid("offset overflow"))?;
+    let header = input
+        .get(*offset..header_end)
+        .ok_or_else(|| invalid("truncated uint16 length"))?;
     let len = u16::from_be_bytes([header[0], header[1]]) as usize;
-    let end = header_end.checked_add(len).ok_or_else(|| invalid("vector length overflow"))?;
-    let value = input.get(header_end..end).ok_or_else(|| invalid("truncated ODoH vector"))?.to_vec();
+    let end = header_end
+        .checked_add(len)
+        .ok_or_else(|| invalid("vector length overflow"))?;
+    let value = input
+        .get(header_end..end)
+        .ok_or_else(|| invalid("truncated ODoH vector"))?
+        .to_vec();
     *offset = end;
     Ok(value)
 }
 
 fn encode_plaintext(dns: &[u8], padding_len: usize) -> io::Result<Vec<u8>> {
-    if dns.is_empty() { return Err(invalid("empty DNS message")); }
+    if dns.is_empty() {
+        return Err(invalid("empty DNS message"));
+    }
     let mut out = Vec::with_capacity(4 + dns.len() + padding_len);
     encode_vec16(dns, &mut out)?;
     let padding = vec![0; padding_len];
@@ -108,9 +135,13 @@ fn encode_plaintext(dns: &[u8], padding_len: usize) -> io::Result<Vec<u8>> {
 fn decode_plaintext(input: &[u8]) -> io::Result<Vec<u8>> {
     let mut offset = 0;
     let dns = decode_vec16(input, &mut offset)?;
-    if dns.is_empty() { return Err(invalid("empty DNS message in ODoH plaintext")); }
+    if dns.is_empty() {
+        return Err(invalid("empty DNS message in ODoH plaintext"));
+    }
     let padding = decode_vec16(input, &mut offset)?;
-    if offset != input.len() { return Err(invalid("trailing bytes in ODoH plaintext")); }
+    if offset != input.len() {
+        return Err(invalid("trailing bytes in ODoH plaintext"));
+    }
     if padding.iter().any(|byte| *byte != 0) {
         return Err(invalid("ODoH plaintext padding is not all zero"));
     }
@@ -148,10 +179,16 @@ fn response_seal(key: &[u8], nonce: &[u8], aad: &[u8], plaintext: &[u8]) -> io::
     let unbound = aead::UnboundKey::new(&aead::CHACHA20_POLY1305, key)
         .map_err(|_| invalid("invalid response AEAD key"))?;
     let key = aead::LessSafeKey::new(unbound);
-    let nonce: [u8; AEAD_NONCE_LEN] = nonce.try_into().map_err(|_| invalid("invalid response nonce"))?;
+    let nonce: [u8; AEAD_NONCE_LEN] = nonce
+        .try_into()
+        .map_err(|_| invalid("invalid response nonce"))?;
     let mut ciphertext = plaintext.to_vec();
-    key.seal_in_place_append_tag(aead::Nonce::assume_unique_for_key(nonce), aead::Aad::from(aad), &mut ciphertext)
-        .map_err(|_| invalid("ODoH response encryption failed"))?;
+    key.seal_in_place_append_tag(
+        aead::Nonce::assume_unique_for_key(nonce),
+        aead::Aad::from(aad),
+        &mut ciphertext,
+    )
+    .map_err(|_| invalid("ODoH response encryption failed"))?;
     Ok(ciphertext)
 }
 
@@ -161,7 +198,12 @@ fn response_open(key: &[u8], nonce: &[u8], aad: &[u8], ciphertext: &[u8]) -> io:
     let key = aead::LessSafeKey::new(unbound);
     let nonce: [u8; AEAD_NONCE_LEN] = nonce.try_into().map_err(|_| invalid("invalid response nonce"))?;
     let mut in_out = ciphertext.to_vec();
-    let plaintext = key.open_in_place(aead::Nonce::assume_unique_for_key(nonce), aead::Aad::from(aad), &mut in_out)
+    let plaintext = key
+        .open_in_place(
+            aead::Nonce::assume_unique_for_key(nonce),
+            aead::Aad::from(aad),
+            &mut in_out,
+        )
         .map_err(|_| invalid("ODoH response authentication failed"))?;
     Ok(plaintext.to_vec())
 }
@@ -169,11 +211,15 @@ fn response_open(key: &[u8], nonce: &[u8], aad: &[u8], ciphertext: &[u8]) -> io:
 #[test]
 fn pq_odoh_query_and_response_follow_rfc9230_construction() {
     // Deterministic HPKE sender inputs from HPKE-PQ-05 Appendix A.5.
-    let ikm_r: [u8; 32] = hex("c8575d137deab99ac98fb0873048c83c3a1f47ef5b409f609c0ca652f58c83e0").try_into().unwrap();
+    let ikm_r: [u8; 32] = hex("c8575d137deab99ac98fb0873048c83c3a1f47ef5b409f609c0ca652f58c83e0")
+        .try_into()
+        .unwrap();
     let ikm_e: [u8; 64] = hex(concat!(
         "c82228383c9fb887f7d8b332c28262024eda5b6b0ecd2325fe662daffc0594fa",
         "d4990e7c8d13812137d06ba7017453de675ab0388d418853617f3ca58cc5daf3"
-    )).try_into().unwrap();
+    ))
+    .try_into()
+    .unwrap();
     let (target_sk, target_pk) = Kem::derive_keypair(&ikm_r);
 
     // ODoHConfigContents = KEM(0x647a), KDF(0x0001), AEAD(0x0003), uint16(pk len), pk.
@@ -190,8 +236,12 @@ fn pq_odoh_query_and_response_follow_rfc9230_construction() {
     let aad = query_aad(&key_id).unwrap();
     let mut vector_rng = FixedRng::new(ikm_e);
     let (enc, mut client_ctx) = setup_sender_with_rng::<ChaCha20Poly1305, HkdfSha256, Kem>(
-        &OpModeS::Base, &target_pk, HPKE_INFO, &mut vector_rng,
-    ).unwrap();
+        &OpModeS::Base,
+        &target_pk,
+        HPKE_INFO,
+        &mut vector_rng,
+    )
+    .unwrap();
     vector_rng.finish();
     let ciphertext = client_ctx.seal(&query_plaintext, &aad).unwrap();
 
@@ -210,16 +260,25 @@ fn pq_odoh_query_and_response_follow_rfc9230_construction() {
     let parsed_encrypted = decode_vec16(&query_wire, &mut offset).unwrap();
     assert_eq!(offset, query_wire.len());
     let enc_len = <Kem as KemTrait>::EncappedKey::size();
-    let parsed_enc = <Kem as KemTrait>::EncappedKey::from_bytes(&parsed_encrypted[..enc_len]).unwrap();
+    let parsed_enc =
+        <Kem as KemTrait>::EncappedKey::from_bytes(&parsed_encrypted[..enc_len]).unwrap();
     let mut target_ctx = setup_receiver::<ChaCha20Poly1305, HkdfSha256, Kem>(
-        &OpModeR::Base, &target_sk, &parsed_enc, HPKE_INFO,
-    ).unwrap();
+        &OpModeR::Base,
+        &target_sk,
+        &parsed_enc,
+        HPKE_INFO,
+    )
+    .unwrap();
     let opened_query = target_ctx.open(&parsed_encrypted[enc_len..], &aad).unwrap();
     assert_eq!(opened_query, query_plaintext);
     let mut client_exporter = [0u8; AEAD_KEY_LEN];
     let mut target_exporter = [0u8; AEAD_KEY_LEN];
-    client_ctx.export(EXPORTER_LABEL, &mut client_exporter).unwrap();
-    target_ctx.export(EXPORTER_LABEL, &mut target_exporter).unwrap();
+    client_ctx
+        .export(EXPORTER_LABEL, &mut client_exporter)
+        .unwrap();
+    target_ctx
+        .export(EXPORTER_LABEL, &mut target_exporter)
+        .unwrap();
     assert_eq!(client_exporter, target_exporter);
 
     let resp_nonce = [0x5au8; RESPONSE_NONCE_LEN];
@@ -228,8 +287,13 @@ fn pq_odoh_query_and_response_follow_rfc9230_construction() {
     let dns_response = hex("123481800001000000000000076578616d706c6503636f6d0000010001");
     let response_plaintext = encode_plaintext(&dns_response, 7).unwrap();
     let resp_aad = response_aad(&resp_nonce).unwrap();
-    let response_ciphertext =
-        response_seal(&response_key, &response_nonce, &resp_aad, &response_plaintext).unwrap();
+    let response_ciphertext = response_seal(
+        &response_key,
+        &response_nonce,
+        &resp_aad,
+        &response_plaintext,
+    )
+    .unwrap();
 
     // RFC 9230 response message: type=0x02, response nonce in key_id.
     let mut response_wire = vec![0x02];
@@ -242,7 +306,13 @@ fn pq_odoh_query_and_response_follow_rfc9230_construction() {
     assert_eq!(offset, response_wire.len());
     let (client_key, client_nonce) =
         derive_response_material(&client_exporter, &query_plaintext, &parsed_nonce).unwrap();
-    let response_plaintext = response_open(&client_key, &client_nonce, &response_aad(&parsed_nonce).unwrap(), &parsed_ct).unwrap();
+    let response_plaintext = response_open(
+        &client_key,
+        &client_nonce,
+        &response_aad(&parsed_nonce).unwrap(),
+        &parsed_ct,
+    )
+    .unwrap();
     assert_eq!(decode_plaintext(&response_plaintext).unwrap(), dns_response);
 }
 
@@ -271,8 +341,12 @@ fn pq_odoh_rejects_bad_padding_and_authenticated_response_tampering() {
 
 fn hex(input: &str) -> Vec<u8> {
     assert_eq!(input.len() % 2, 0);
-    input.as_bytes().chunks_exact(2).map(|p| {
-        let n = |b: u8| (b as char).to_digit(16).expect("hex") as u8;
-        (n(p[0]) << 4) | n(p[1])
-    }).collect()
+    input
+        .as_bytes()
+        .chunks_exact(2)
+        .map(|p| {
+            let n = |b: u8| (b as char).to_digit(16).expect("hex") as u8;
+            (n(p[0]) << 4) | n(p[1])
+        })
+        .collect()
 }
