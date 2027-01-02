@@ -193,7 +193,7 @@ impl UpstreamClient {
         u: &Upstream,
         cfg: &Config,
         connector: tokio_rustls::TlsConnector,
-        static_config: Option<ObliviousDoHConfigContents>,
+        static_config: Option<crate::odoh_profile::SelectedConfig>,
     ) -> Self {
         let label = format!(
             "https://{}:{}{} -> {}{}",
@@ -276,7 +276,7 @@ impl UpstreamClient {
         let pad_len = block_pad_len(dns_query.len(), self.padding);
         let query_plaintext = ObliviousDoHMessagePlaintext::new(dns_query, pad_len);
         let (query_enc, cli_secret) =
-            encrypt_query(&query_plaintext, config_contents, &mut rand::rng())
+            encrypt_query(&query_plaintext, &config_contents, &mut rand::rng())
                 .map_err(|e| QueryError::Fatal(format!("ODoH encrypt_query failed: {e}")))?;
 
         let query_bytes = compose(&query_enc)
