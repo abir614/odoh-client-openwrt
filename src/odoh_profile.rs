@@ -179,6 +179,25 @@ mod tests {
     }
 
     #[test]
+    fn skips_unknown_config_version_and_selects_later_classical_config() {
+        let classical = decode_hex(CLASSICAL_CONFIG);
+        let mut list = vec![0, 0];
+
+        // Unknown config versions are opaque to this implementation. Their
+        // contents must be skipped using the enclosing length, not parsed as
+        // RFC 9230 version-1 suite fields.
+        list.extend_from_slice(&[0, 2, 0, 1, 0xff]);
+        list.extend_from_slice(&classical[2..]);
+
+        let payload_len = (list.len() - 2) as u16;
+        list[0..2].copy_from_slice(&payload_len.to_be_bytes());
+
+        let selected = select_config(&list).unwrap();
+        assert_eq!(selected.profile, CryptoProfile::X25519HkdfSha256Aes128Gcm);
+        assert_eq!(selected.contents, classical[6..]);
+    }
+
+    #[test]
     fn rejects_outer_length_mismatch_and_truncation() {
         assert!(select_config(&[0, 1]).is_err());
 
