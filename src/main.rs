@@ -5,6 +5,10 @@ mod config;
 mod http;
 mod odoh;
 mod odoh_profile;
+#[cfg(all(test, feature = "pq-xwing-prototype"))]
+mod pq_odoh;
+#[cfg(all(test, feature = "pq-xwing-prototype"))]
+mod pq_xwing;
 mod server;
 mod tls;
 mod update;
