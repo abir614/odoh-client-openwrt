@@ -338,7 +338,7 @@ fn xwing_hpke_interoperates_both_directions_with_go_stdlib() {
         .unwrap();
 
     let go_input = format!(
-        "sk={}\\nenc={}\\nciphertext={}\\n",
+        "sk={}\nenc={}\nciphertext={}\n",
         hex_encode(&rust_sk.to_bytes()),
         hex_encode(&rust_enc.to_bytes()),
         hex_encode(&rust_ciphertext),
